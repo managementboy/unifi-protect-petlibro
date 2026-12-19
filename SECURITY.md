@@ -1,0 +1,33 @@
+# Security and review results
+
+Use this project only on a trusted LAN where you control the gateway and the devices on the segment. Never expose the camera ports to the internet. UniFi Protect can store private video. Check who can view and export recordings, and set a retention policy.
+
+## Trust boundaries
+
+- **Gateway.** The supervisor and BusyBox DHCP client run as root. The service adds a virtual Ethernet pair to the LAN bridge. The namespace has no configured default route, but it can reach the local subnet. It provides network separation only. It doesn't sandbox the filesystem or authenticate the camera.
+- **Recorder.** The HTTP, RTSP and discovery handlers check the source IPv4 address. They accept the configured gateway address only. This trusts every process that can use that address. IP and MAC checks don't prevent impersonation. The camera endpoints use plaintext and have no login check. Treat adoption form values as public.
+- **Camera.** Treat the 20-character UID as a secret. The supervisor opens a root-only file for the worker. The worker disables process dumps and builds the source URL in memory. The UID stays sensitive even when it doesn't appear on a command line. Root and the translator remain trusted.
+- **Decoder.** FFmpeg receives H.264 over a pipe and a minimal environment. It shares the worker's account and namespace. Use a maintained build. Limits on snapshot size and concurrency don't bound every upstream allocation.
+- **Recovery.** The service checks DHCP and the neighbor table. A cached MAC can outlive a disconnected camera. A forced shutdown can leave stale interfaces. Follow the [recovery steps](docs/install.md#stop-and-roll-back) before restarting.
+
+## Prepublication review
+
+This was a bounded source and offline release review. Claude and Antigravity reviewed sanitized candidate code in two rounds. Their feedback informed changes to the service account, camera UID handoff, decoder limits and protocol handlers. They didn't certify the final revision. No live camera, controller or recorder was part of this audit.
+
+| Review area | Changes and checks |
+| --- | --- |
+| Access | Limited modules, registered routes and source IP. Removed remote restart, RTSP publishing and the audio backchannel. Tested the peer filter, discovery and ONVIF profile validation. |
+| Local privileges | Added file owner and mode checks, a dedicated worker, capability drops and a root-opened UID file. Stripped the decoder environment and restricted its input format and protocols. |
+| Snapshot handling | Fixed a decoder output path that could skip the size limit. Added tests for oversized input and output, environment isolation and timeouts. |
+| Network and recovery | Disabled IPv6 on the virtual LAN interface, bounded DHCP inputs and documented manual recovery. Ran shell syntax, ShellCheck and lease tests. |
+| Publication | Used a fresh Git history, reviewed the file list and MIT notices, and checked staged content for private identifiers, addresses, credentials and binary material. |
+
+Two clean offline Linux ARM64 builds with Go 1.24.12 produced the same SHA-256, `ce9f39446101cab89b31de65bf0a1012674a202c9834f5494375cf05cbe110cc`. Toolchain changes can change that hash. Use a supported Go release for your build.
+
+In an isolated network with a dummy identifier, a native build answered ONVIF profile and stream URI requests and RTSP OPTIONS. General configuration and stream-list requests returned 404. A snapshot with a source override returned 400. A separate FFmpeg check converted synthetic H.264 to a 640 × 360 JPEG.
+
+This review covered the integration source. It excluded a full audit of upstream dependencies, FFmpeg, firmware and Protect. The revised service account and UID handoff still need a runtime check on the target OS. We haven't tested the revised build with a physical feeder, a real Protect adoption, a gateway reboot or a firmware upgrade. See [field results for the earlier prototype](docs/field-notes.md).
+
+## Report a security concern
+
+Use **Security → Report a vulnerability** on GitHub if available. Otherwise, open a public issue asking for a private contact channel without including details. Don't post video, camera identifiers, stream URLs, credentials, raw logs or console backups.

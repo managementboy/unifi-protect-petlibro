@@ -1,0 +1,18 @@
+app:
+  modules: [api, rtsp, onvif, bridgejpeg, bridgewsd, petlibro]
+log:
+  format: text
+  level: warn
+api:
+  listen: "@ADDR@:1984"
+  allow_paths: ["/onvif/", "/onvif/snapshot"]
+rtsp:
+  listen: "@ADDR@:8554"
+webrtc:
+  listen: ""
+srtp:
+  listen: ""
+rtmp:
+  listen: ""
+streams:
+  feeder: "${FEEDER_SRC}"

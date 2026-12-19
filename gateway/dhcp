@@ -1,0 +1,17 @@
+#!/bin/sh
+# BusyBox supplies ip, subnet and lease. Never change host routes or DNS.
+set -eu
+umask 077
+case "$1" in
+  deconfig) rm -f -- lease ;;
+  bound|renew)
+    trap 'rm -f -- lease lease.new' EXIT
+    [ "${subnet:-}" = 255.255.255.0 ] || exit 1
+    case "${lease:-}" in ''|0*|*[!0-9]*) exit 1 ;; esac
+    [ "${#lease}" -le 10 ] && [ "$lease" -ge 120 ] && [ "$lease" -le 4294967295 ] || exit 1
+    case "${ip:-}" in ''|*[!0-9.]*) exit 1 ;; esac
+    read -r now _ </proc/uptime
+    printf '%s %s\n' "${ip:?}" "$((${now%%.*} + lease - 30))" >lease.new
+    mv -f lease.new lease
+    trap - EXIT ;;
+esac

@@ -1,0 +1,109 @@
+diff --git a/internal/api/api.go b/internal/api/api.go
+index dfb65117..bd33eb20 100644
+--- a/internal/api/api.go
++++ b/internal/api/api.go
+@@ -15,6 +15,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/AlexxIT/go2rtc/internal/app"
++	"github.com/AlexxIT/go2rtc/internal/bridgepeer"
+ 	"github.com/rs/zerolog"
+ )
+ 
+@@ -72,6 +73,14 @@ func Init() {
+ 	if log.Trace().Enabled() {
+ 		Handler = middlewareLog(Handler) // 1st
+ 	}
++	inner := Handler
++	Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if !bridgepeer.Allowed(r.RemoteAddr) {
++			http.Error(w, "Forbidden", http.StatusForbidden)
++			return
++		}
++		inner.ServeHTTP(w, r)
++	})
+ 
+ 	if cfg.Mod.Listen != "" {
+ 		_, port, _ := net.SplitHostPort(cfg.Mod.Listen)
+diff --git a/internal/rtsp/rtsp.go b/internal/rtsp/rtsp.go
+index 31c2c5db..a11f973d 100644
+--- a/internal/rtsp/rtsp.go
++++ b/internal/rtsp/rtsp.go
+@@ -8,6 +8,7 @@ import (
+ 	"strings"
+ 
+ 	"github.com/AlexxIT/go2rtc/internal/app"
++	"github.com/AlexxIT/go2rtc/internal/bridgepeer"
+ 	"github.com/AlexxIT/go2rtc/internal/streams"
+ 	"github.com/AlexxIT/go2rtc/pkg/core"
+ 	"github.com/AlexxIT/go2rtc/pkg/rtsp"
+@@ -66,6 +67,10 @@ func Init() {
+ 			if err != nil {
+ 				return
+ 			}
++			if !bridgepeer.Allowed(conn.RemoteAddr().String()) {
++				_ = conn.Close()
++				continue
++			}
+ 
+ 			c := rtsp.NewServer(conn)
+ 			c.PacketSize = conf.Mod.PacketSize
+diff --git a/internal/bridgepeer/bridgepeer.go b/internal/bridgepeer/bridgepeer.go
+new file mode 100644
+index 00000000..43f9b1c9
+--- /dev/null
++++ b/internal/bridgepeer/bridgepeer.go
+@@ -0,0 +1,25 @@
++// Package bridgepeer restricts this private bridge to its configured peer.
++package bridgepeer
++
++import (
++	"net"
++	"os"
++)
++
++// Allowed accepts loopback and the configured IPv4 peer, never proxy headers.
++// An absent or invalid peer fails closed for non-loopback connections.
++func Allowed(remote string) bool {
++	host, _, err := net.SplitHostPort(remote)
++	if err != nil {
++		return false
++	}
++	ip := net.ParseIP(host)
++	if ip == nil {
++		return false
++	}
++	if ip.IsLoopback() {
++		return true
++	}
++	peer := net.ParseIP(os.Getenv("BRIDGE_ALLOWED_PEER"))
++	return peer != nil && peer.To4() != nil && ip.To4() != nil && peer.Equal(ip)
++}
+diff --git a/internal/bridgepeer/bridgepeer_test.go b/internal/bridgepeer/bridgepeer_test.go
+new file mode 100644
+index 00000000..e96b4eca
+--- /dev/null
++++ b/internal/bridgepeer/bridgepeer_test.go
+@@ -0,0 +1,22 @@
++package bridgepeer
++
++import "testing"
++
++func TestAllowed(t *testing.T) {
++	t.Setenv("BRIDGE_ALLOWED_PEER", "192.0.2.1")
++	for _, tc := range []struct {
++		remote  string
++		allowed bool
++	}{
++		{"127.0.0.1:42", true}, {"192.0.2.1:42", true},
++		{"192.0.2.2:42", false}, {"invalid", false}, {"[::1]:42", true},
++	} {
++		if got := Allowed(tc.remote); got != tc.allowed {
++			t.Errorf("Allowed(%q) = %v", tc.remote, got)
++		}
++	}
++	t.Setenv("BRIDGE_ALLOWED_PEER", "")
++	if Allowed("192.0.2.1:42") {
++		t.Fatal("missing peer must fail closed")
++	}
++}

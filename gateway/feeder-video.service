@@ -1,0 +1,25 @@
+[Unit]
+Description=Local feeder camera for Protect
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/data/feeder-video/enabled
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/data/feeder-video
+ExecStart=/data/feeder-video/start
+Restart=always
+RestartSec=60
+TimeoutStopSec=15
+KillMode=control-group
+CPUQuota=55%
+MemoryMax=152M
+TasksMax=50
+Nice=10
+NoNewPrivileges=yes
+LimitCORE=0
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

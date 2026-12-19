@@ -1,0 +1,342 @@
+diff --git a/main.go b/main.go
+index acbe03da..9372e67b 100644
+--- a/main.go
++++ b/main.go
+@@ -8,6 +8,7 @@ import (
+ 	"github.com/AlexxIT/go2rtc/internal/api/ws"
+ 	"github.com/AlexxIT/go2rtc/internal/app"
+ 	"github.com/AlexxIT/go2rtc/internal/bridgejpeg"
++	"github.com/AlexxIT/go2rtc/internal/bridgewsd"
+ 	"github.com/AlexxIT/go2rtc/internal/bubble"
+ 	"github.com/AlexxIT/go2rtc/internal/debug"
+ 	"github.com/AlexxIT/go2rtc/internal/doorbird"
+@@ -85,6 +86,7 @@ func main() {
+ 		// Other sources
+ 		{"bubble", bubble.Init},
+ 		{"bridgejpeg", bridgejpeg.Init},
++		{"bridgewsd", bridgewsd.Init},
+ 		{"doorbird", doorbird.Init},
+ 		{"dvrip", dvrip.Init},
+ 		{"eseecloud", eseecloud.Init},
+diff --git a/internal/bridgewsd/discovery.go b/internal/bridgewsd/discovery.go
+new file mode 100644
+index 00000000..1492f75a
+--- /dev/null
++++ b/internal/bridgewsd/discovery.go
+@@ -0,0 +1,218 @@
++// Package bridgewsd answers ONVIF discovery probes for the private feeder bridge.
++package bridgewsd
++
++import (
++	"bytes"
++	"crypto/rand"
++	"encoding/hex"
++	"encoding/xml"
++	"fmt"
++	"io"
++	"log"
++	"net"
++	"net/url"
++	"os"
++	"regexp"
++	"strings"
++	"time"
++
++	"github.com/AlexxIT/go2rtc/internal/bridgepeer"
++)
++
++const discoveryNS = "http://schemas.xmlsoap.org/ws/2005/04/discovery"
++
++var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
++
++type envelope struct {
++	XMLName xml.Name `xml:"http://www.w3.org/2003/05/soap-envelope Envelope"`
++	Header  struct {
++		Action string `xml:"http://schemas.xmlsoap.org/ws/2004/08/addressing Action"`
++		ID     string `xml:"http://schemas.xmlsoap.org/ws/2004/08/addressing MessageID"`
++	} `xml:"http://www.w3.org/2003/05/soap-envelope Header"`
++	Body struct {
++		Probe *struct {
++			Types  string `xml:"http://schemas.xmlsoap.org/ws/2005/04/discovery Types"`
++			Scopes struct {
++				MatchBy string `xml:"MatchBy,attr"`
++				Text    string `xml:",chardata"`
++			} `xml:"http://schemas.xmlsoap.org/ws/2005/04/discovery Scopes"`
++		} `xml:"http://schemas.xmlsoap.org/ws/2005/04/discovery Probe"`
++	} `xml:"http://www.w3.org/2003/05/soap-envelope Body"`
++}
++
++func matchesTypes(probe []byte) bool {
++	decoder := xml.NewDecoder(bytes.NewReader(probe))
++	type frame struct {
++		name xml.Name
++		ns   map[string]string
++	}
++	var stack []frame
++	var text strings.Builder
++	var typeDepth int
++	for {
++		token, err := decoder.Token()
++		if err == io.EOF {
++			return typeDepth == 0
++		}
++		if err != nil {
++			return false
++		}
++		switch v := token.(type) {
++		case xml.StartElement:
++			ns := map[string]string{}
++			if len(stack) > 0 {
++				for k, value := range stack[len(stack)-1].ns {
++					ns[k] = value
++				}
++			}
++			for _, a := range v.Attr {
++				if a.Name.Space == "xmlns" {
++					ns[a.Name.Local] = a.Value
++				}
++				if a.Name.Space == "" && a.Name.Local == "xmlns" {
++					ns[""] = a.Value
++				}
++			}
++			if v.Name.Space == discoveryNS && v.Name.Local == "Types" && len(stack) > 0 && stack[len(stack)-1].name == (xml.Name{Space: discoveryNS, Local: "Probe"}) {
++				if typeDepth != 0 {
++					return false
++				}
++				typeDepth = len(stack) + 1
++				text.Reset()
++			}
++			stack = append(stack, frame{name: v.Name, ns: ns})
++		case xml.CharData:
++			if typeDepth != 0 {
++				text.Write([]byte(v))
++			}
++		case xml.EndElement:
++			if len(stack) == 0 {
++				return false
++			}
++			if typeDepth == len(stack) {
++				for _, qname := range strings.Fields(text.String()) {
++					parts := strings.Split(qname, ":")
++					prefix, local := "", ""
++					if len(parts) == 1 {
++						local = parts[0]
++					} else if len(parts) == 2 {
++						prefix, local = parts[0], parts[1]
++					} else {
++						return false
++					}
++					uri := stack[len(stack)-1].ns[prefix]
++					if !((uri == "http://www.onvif.org/ver10/network/wsdl" && local == "NetworkVideoTransmitter") || (uri == "http://www.onvif.org/ver10/device/wsdl" && local == "Device")) {
++						return false
++					}
++				}
++				typeDepth = 0
++			}
++			stack = stack[:len(stack)-1]
++		}
++	}
++}
++
++func matchesScopes(matchBy, requested string) bool {
++	if matchBy != "" && matchBy != discoveryNS+"/rfc3986" {
++		return false
++	}
++	const offered = "onvif://www.onvif.org/type/video_encoder"
++	for _, scope := range strings.Fields(requested) {
++		u, err := url.Parse(scope)
++		if err != nil || u.Scheme != "onvif" || u.Host != "www.onvif.org" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
++			return false
++		}
++		if scope != offered && !strings.HasPrefix(offered, strings.TrimRight(scope, "/")+"/") {
++			return false
++		}
++	}
++	return true
++}
++
++func validEndpoint(raw string) bool {
++	u, err := url.Parse(raw)
++	if err != nil || u.Scheme != "http" || u.User != nil || u.Path != "/onvif/device_service" || u.RawQuery != "" || u.Fragment != "" {
++		return false
++	}
++	host, port, err := net.SplitHostPort(u.Host)
++	return err == nil && net.ParseIP(host).To4() != nil && port == "1984"
++}
++
++func response(probe []byte, device, endpoint, message string) []byte {
++	var e envelope
++	if len(probe) > 8192 || xml.Unmarshal(probe, &e) != nil || e.Body.Probe == nil || e.Header.Action != discoveryNS+"/Probe" {
++		return nil
++	}
++	id := strings.TrimPrefix(e.Header.ID, "urn:uuid:")
++	if id == e.Header.ID || !uuidPattern.MatchString(id) || !uuidPattern.MatchString(device) || !uuidPattern.MatchString(message) || !validEndpoint(endpoint) {
++		return nil
++	}
++	if !matchesTypes(probe) || !matchesScopes(e.Body.Probe.Scopes.MatchBy, e.Body.Probe.Scopes.Text) {
++		return nil
++	}
++	return []byte(fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:dn="http://www.onvif.org/ver10/network/wsdl" xmlns:tds="http://www.onvif.org/ver10/device/wsdl"><s:Header><a:MessageID>urn:uuid:%s</a:MessageID><a:RelatesTo>urn:uuid:%s</a:RelatesTo><a:Action>%s/ProbeMatches</a:Action><a:To>http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</a:To></s:Header><s:Body><d:ProbeMatches><d:ProbeMatch><a:EndpointReference><a:Address>urn:uuid:%s</a:Address></a:EndpointReference><d:Types>dn:NetworkVideoTransmitter tds:Device</d:Types><d:Scopes>onvif://www.onvif.org/type/video_encoder</d:Scopes><d:XAddrs>%s</d:XAddrs><d:MetadataVersion>1</d:MetadataVersion></d:ProbeMatch></d:ProbeMatches></s:Body></s:Envelope>`, message, id, discoveryNS, device, endpoint))
++}
++
++func newUUID() (string, error) {
++	var b [16]byte
++	if _, err := rand.Read(b[:]); err != nil {
++		return "", err
++	}
++	b[6] = (b[6] & 15) | 0x40
++	b[8] = (b[8] & 63) | 0x80
++	s := hex.EncodeToString(b[:])
++	return s[:8] + "-" + s[8:12] + "-" + s[12:16] + "-" + s[16:20] + "-" + s[20:], nil
++}
++
++func openListener(name string) (*net.UDPConn, error) {
++	iface, err := net.InterfaceByName(name)
++	if err != nil {
++		return nil, err
++	}
++	group := &net.UDPAddr{IP: net.IPv4(239, 255, 255, 250), Port: 3702}
++	return net.ListenMulticastUDP("udp4", iface, group)
++}
++
++func Init() {
++	device, endpoint, name := os.Getenv("BRIDGE_WSD_ID"), os.Getenv("BRIDGE_WSD_XADDR"), os.Getenv("BRIDGE_WSD_IFACE")
++	if !uuidPattern.MatchString(device) || !validEndpoint(endpoint) || name == "" {
++		log.Print("bridge discovery configuration is invalid")
++		os.Exit(1)
++	}
++	conn, err := openListener(name)
++	if err != nil {
++		log.Print("bridge discovery listener unavailable")
++		os.Exit(1)
++	}
++	go func() {
++		if serve(conn, device, endpoint) != nil {
++			log.Print("bridge discovery listener stopped")
++			os.Exit(1)
++		}
++	}()
++}
++
++func serve(conn *net.UDPConn, device, endpoint string) error {
++	defer conn.Close()
++	var last time.Time
++	b := make([]byte, 8192)
++	for {
++		n, peer, err := conn.ReadFromUDP(b)
++		if err != nil {
++			return err
++		}
++		if !bridgepeer.Allowed(peer.String()) || time.Since(last) < time.Second {
++			continue
++		}
++		message, err := newUUID()
++		if err != nil {
++			continue
++		}
++		reply := response(b[:n], device, endpoint, message)
++		if reply == nil {
++			continue
++		}
++		_, _ = conn.WriteToUDP(reply, peer)
++		last = time.Now()
++	}
++}
+diff --git a/internal/bridgewsd/discovery_test.go b/internal/bridgewsd/discovery_test.go
+new file mode 100644
+index 00000000..5569b485
+--- /dev/null
++++ b/internal/bridgewsd/discovery_test.go
+@@ -0,0 +1,92 @@
++package bridgewsd
++
++import (
++	"bytes"
++	"encoding/xml"
++	"net"
++	"strings"
++	"testing"
++	"time"
++)
++
++const device = "11111111-2222-4333-8444-555555555555"
++const message = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
++const requestID = "01234567-89ab-4cde-8f01-234567890123"
++const endpoint = "http://192.0.2.10:1984/onvif/device_service"
++const probe = `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:dn="http://www.onvif.org/ver10/network/wsdl"><s:Header><a:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</a:Action><a:MessageID>urn:uuid:` + requestID + `</a:MessageID></s:Header><s:Body><d:Probe><d:Types>dn:NetworkVideoTransmitter</d:Types></d:Probe></s:Body></s:Envelope>`
++
++func TestResponseMatchesProbeAndRejectsBadInput(t *testing.T) {
++	r := response([]byte(probe), device, endpoint, message)
++	if len(r) == 0 {
++		t.Fatal("probe rejected")
++	}
++	var doc any
++	if err := xml.Unmarshal(r, &doc); err != nil {
++		t.Fatalf("invalid XML: %v", err)
++	}
++	for _, value := range []string{requestID, device, endpoint, "ProbeMatches"} {
++		if !bytes.Contains(r, []byte(value)) {
++			t.Errorf("missing %s", value)
++		}
++	}
++	for _, bad := range []struct{ probe, device, endpoint string }{
++		{"not xml", device, endpoint}, {probe, "bad", endpoint},
++		{probe, device, "http://attacker.invalid/"},
++	} {
++		if response([]byte(bad.probe), bad.device, bad.endpoint, message) != nil {
++			t.Fatal("bad input accepted")
++		}
++	}
++}
++
++func TestProbeFilters(t *testing.T) {
++	for _, bad := range []string{
++		strings.Replace(probe, "http://www.onvif.org/ver10/network/wsdl", "urn:wrong", 1),
++		strings.Replace(probe, "dn:NetworkVideoTransmitter", "dn:NetworkVideoTransmitter dn:Other", 1),
++		strings.Replace(probe, "</d:Probe>", "<d:Scopes>onvif://www.onvif.org/type/audio_encoder</d:Scopes></d:Probe>", 1),
++		strings.Replace(probe, "</d:Probe>", "<d:Scopes MatchBy=\"urn:unknown\">onvif://www.onvif.org/type/video_encoder</d:Scopes></d:Probe>", 1),
++	} {
++		if response([]byte(bad), device, endpoint, message) != nil {
++			t.Fatal("unsupported filter was accepted")
++		}
++	}
++	matching := strings.Replace(probe, "</d:Probe>", "<d:Scopes>onvif://www.onvif.org/type</d:Scopes></d:Probe>", 1)
++	if response([]byte(matching), device, endpoint, message) == nil {
++		t.Fatal("matching scope rejected")
++	}
++}
++
++func TestLocalUDPProbe(t *testing.T) {
++	t.Setenv("BRIDGE_ALLOWED_PEER", "192.0.2.1")
++	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
++	if err != nil {
++		t.Fatal(err)
++	}
++	go func() { _ = serve(server, device, endpoint) }()
++	defer server.Close()
++	client, err := net.DialUDP("udp4", nil, server.LocalAddr().(*net.UDPAddr))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer client.Close()
++	_ = client.SetDeadline(time.Now().Add(time.Second))
++	if _, err = client.Write([]byte(probe)); err != nil {
++		t.Fatal(err)
++	}
++	b := make([]byte, 4096)
++	n, err := client.Read(b)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !bytes.Contains(b[:n], []byte(endpoint)) {
++		t.Fatal("missing advertised endpoint")
++	}
++}
++
++func TestMissingInterfaceRefused(t *testing.T) {
++	conn, err := openListener("nonexistent-onvif-interface")
++	if err == nil {
++		conn.Close()
++		t.Fatal("invalid interface accepted")
++	}
++}

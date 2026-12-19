@@ -1,0 +1,678 @@
+diff --git a/internal/api/api.go b/internal/api/api.go
+index bd33eb2..9bf3e26 100644
+--- a/internal/api/api.go
++++ b/internal/api/api.go
+@@ -110,7 +110,11 @@ func listen(network, address string) {
+ 
+ 	server := http.Server{
+ 		Handler:           Handler,
+-		ReadHeaderTimeout: 5 * time.Second, // Example: Set to 5 seconds
++		ReadHeaderTimeout: 5 * time.Second,
++		ReadTimeout:       15 * time.Second,
++		WriteTimeout:      60 * time.Second,
++		IdleTimeout:       60 * time.Second,
++		MaxHeaderBytes:    32768,
+ 	}
+ 	if err = server.Serve(ln); err != nil {
+ 		log.Fatal().Err(err).Msg("[api] serve")
+diff --git a/internal/bridgejpeg/snapshot.go b/internal/bridgejpeg/snapshot.go
+index 3a50dcb..38d1671 100644
+--- a/internal/bridgejpeg/snapshot.go
++++ b/internal/bridgejpeg/snapshot.go
+@@ -5,6 +5,7 @@ import (
+ 	"bytes"
+ 	"context"
+ 	"errors"
++	"io"
+ 	"net/http"
+ 	"os"
+ 	"os/exec"
+@@ -66,16 +67,16 @@ func handle(w http.ResponseWriter, r *http.Request) {
+ 		if ctx.Err() != nil {
+ 			return
+ 		}
+-		frame := &core.OnceBuffer{}
+-		_ = consumer.WriteToContext(ctx, frame)
++		frame := &oneFrame{}
++		err := consumer.WriteToContext(ctx, frame)
+ 		if ctx.Err() != nil {
+ 			return
+ 		}
+-		if frame.Len() == 0 || frame.Len() > 5*1024*1024 || consumer.CodecName() != core.CodecH264 {
++		if err != io.EOF || len(frame.data) == 0 || consumer.CodecName() != core.CodecH264 {
+ 			result <- frameResult{err: errors.New("invalid frame")}
+ 			return
+ 		}
+-		image, err := decode(ctx, frame.Buffer())
++		image, err := decode(ctx, frame.data)
+ 		result <- frameResult{data: image, err: err}
+ 	}()
+ 	select {
+@@ -114,13 +115,23 @@ func restartIfStuck(done <-chan struct{}, grace time.Duration, restart func()) {
+ 	}
+ }
+ 
+-type boundedBuffer struct{ bytes.Buffer }
++type oneFrame struct{ data []byte }
++
++func (f *oneFrame) Write(p []byte) (int, error) {
++	if len(p) > 5*1024*1024 {
++		return 0, errors.New("frame too large")
++	}
++	f.data = bytes.Clone(p)
++	return len(p), io.EOF
++}
++
++type boundedBuffer struct{ buf bytes.Buffer }
+ 
+ func (b *boundedBuffer) Write(p []byte) (int, error) {
+-	if b.Len()+len(p) > 5*1024*1024 {
++	if b.buf.Len()+len(p) > 5*1024*1024 {
+ 		return 0, errors.New("snapshot too large")
+ 	}
+-	return b.Buffer.Write(p)
++	return b.buf.Write(p)
+ }
+ 
+ func decode(ctx context.Context, frame []byte) ([]byte, error) {
+@@ -130,14 +141,17 @@ func decode(ctx context.Context, frame []byte) ([]byte, error) {
+ 	}
+ 	// This is an ONVIF preview only; the live stream remains full resolution.
+ 	// A 640-pixel preview reduced peak memory use on a small controller.
+-	cmd := exec.CommandContext(ctx, path, "-v", "error", "-threads", "1", "-i", "pipe:0", "-frames:v", "1", "-vf", "scale=640:-2", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1")
++	cmd := exec.CommandContext(ctx, path, "-v", "error", "-threads", "1", "-protocol_whitelist", "pipe", "-f", "h264", "-c:v", "h264", "-i", "pipe:0", "-frames:v", "1", "-vf", "scale=640:-2", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1")
++	cmd.Dir = "/"
++	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
++	cmd.WaitDelay = 2 * time.Second
+ 	cmd.Stdin = bytes.NewReader(frame)
+ 	out := &boundedBuffer{}
+ 	cmd.Stdout = out
+ 	if err := cmd.Run(); err != nil {
+ 		return nil, err
+ 	}
+-	b := out.Bytes()
++	b := out.buf.Bytes()
+ 	if len(b) < 4 || b[0] != 0xff || b[1] != 0xd8 {
+ 		return nil, errors.New("invalid JPEG")
+ 	}
+diff --git a/internal/bridgejpeg/snapshot_test.go b/internal/bridgejpeg/snapshot_test.go
+index c0eb2e8..c17a44a 100644
+--- a/internal/bridgejpeg/snapshot_test.go
++++ b/internal/bridgejpeg/snapshot_test.go
+@@ -109,3 +109,22 @@ func TestFixedRequestAndBusyLimit(t *testing.T) {
+ 		t.Fatalf("busy: got %d", w.Code)
+ 	}
+ }
++
++func TestDecoderIsolation(t *testing.T) {
++	t.Setenv("FEEDER_SRC", "dummy")
++	t.Setenv("BRIDGE_DECODER", executable(t, "test -z \"$FEEDER_SRC\" || exit 1\nprintf '\\377\\330\\377\\331'"))
++	if _, err := decode(context.Background(), []byte("test")); err != nil {
++		t.Fatal(err)
++	}
++	t.Setenv("BRIDGE_DECODER", executable(t, "printf '\\377\\330'; head -c 5242880 /dev/zero"))
++	if _, err := decode(context.Background(), []byte("test")); err == nil {
++		t.Fatal("accepted oversized decoder output")
++	}
++}
++
++func TestFrameLimit(t *testing.T) {
++	f := &oneFrame{}
++	if _, err := f.Write(make([]byte, 5*1024*1024+1)); err == nil || f.data != nil {
++		t.Fatal("retained oversized frame")
++	}
++}
+diff --git a/internal/bridgepeer/bridgepeer.go b/internal/bridgepeer/bridgepeer.go
+index 43f9b1c..58bdfa3 100644
+--- a/internal/bridgepeer/bridgepeer.go
++++ b/internal/bridgepeer/bridgepeer.go
+@@ -6,8 +6,8 @@ import (
+ 	"os"
+ )
+ 
+-// Allowed accepts loopback and the configured IPv4 peer, never proxy headers.
+-// An absent or invalid peer fails closed for non-loopback connections.
++// Allowed accepts only the configured IPv4 peer, never proxy headers.
++// An absent or invalid peer fails closed for all connections.
+ func Allowed(remote string) bool {
+ 	host, _, err := net.SplitHostPort(remote)
+ 	if err != nil {
+@@ -17,9 +17,6 @@ func Allowed(remote string) bool {
+ 	if ip == nil {
+ 		return false
+ 	}
+-	if ip.IsLoopback() {
+-		return true
+-	}
+ 	peer := net.ParseIP(os.Getenv("BRIDGE_ALLOWED_PEER"))
+ 	return peer != nil && peer.To4() != nil && ip.To4() != nil && peer.Equal(ip)
+ }
+diff --git a/internal/bridgepeer/bridgepeer_test.go b/internal/bridgepeer/bridgepeer_test.go
+index e96b4ec..0b02e3d 100644
+--- a/internal/bridgepeer/bridgepeer_test.go
++++ b/internal/bridgepeer/bridgepeer_test.go
+@@ -8,8 +8,8 @@ func TestAllowed(t *testing.T) {
+ 		remote  string
+ 		allowed bool
+ 	}{
+-		{"127.0.0.1:42", true}, {"192.0.2.1:42", true},
+-		{"192.0.2.2:42", false}, {"invalid", false}, {"[::1]:42", true},
++		{"127.0.0.1:42", false}, {"192.0.2.1:42", true},
++		{"192.0.2.2:42", false}, {"invalid", false}, {"[::1]:42", false},
+ 	} {
+ 		if got := Allowed(tc.remote); got != tc.allowed {
+ 			t.Errorf("Allowed(%q) = %v", tc.remote, got)
+diff --git a/internal/bridgewsd/discovery.go b/internal/bridgewsd/discovery.go
+index 1492f75..fbf92e0 100644
+--- a/internal/bridgewsd/discovery.go
++++ b/internal/bridgewsd/discovery.go
+@@ -59,6 +59,9 @@ func matchesTypes(probe []byte) bool {
+ 		}
+ 		switch v := token.(type) {
+ 		case xml.StartElement:
++			if len(stack) >= 32 {
++				return false
++			}
+ 			ns := map[string]string{}
+ 			if len(stack) > 0 {
+ 				for k, value := range stack[len(stack)-1].ns {
+@@ -194,16 +197,17 @@ func Init() {
+ 
+ func serve(conn *net.UDPConn, device, endpoint string) error {
+ 	defer conn.Close()
+-	var last time.Time
++	var last, parsed time.Time
+ 	b := make([]byte, 8192)
+ 	for {
+ 		n, peer, err := conn.ReadFromUDP(b)
+ 		if err != nil {
+ 			return err
+ 		}
+-		if !bridgepeer.Allowed(peer.String()) || time.Since(last) < time.Second {
++		if !bridgepeer.Allowed(peer.String()) || time.Since(last) < time.Second || time.Since(parsed) < 50*time.Millisecond {
+ 			continue
+ 		}
++		parsed = time.Now()
+ 		message, err := newUUID()
+ 		if err != nil {
+ 			continue
+diff --git a/internal/bridgewsd/discovery_test.go b/internal/bridgewsd/discovery_test.go
+index 5569b48..9d6848a 100644
+--- a/internal/bridgewsd/discovery_test.go
++++ b/internal/bridgewsd/discovery_test.go
+@@ -57,7 +57,7 @@ func TestProbeFilters(t *testing.T) {
+ }
+ 
+ func TestLocalUDPProbe(t *testing.T) {
+-	t.Setenv("BRIDGE_ALLOWED_PEER", "192.0.2.1")
++	t.Setenv("BRIDGE_ALLOWED_PEER", "127.0.0.1")
+ 	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+ 	if err != nil {
+ 		t.Fatal(err)
+diff --git a/internal/onvif/feeder_test.go b/internal/onvif/feeder_test.go
+new file mode 100644
+index 0000000..fee0301
+--- /dev/null
++++ b/internal/onvif/feeder_test.go
+@@ -0,0 +1,44 @@
++package onvif
++
++import (
++	"net/http/httptest"
++	"strings"
++	"testing"
++)
++
++func TestFeederProfile(t *testing.T) {
++	const endpoint = "http://192.0.2.10:1984/onvif/device_service"
++	t.Setenv("BRIDGE_WSD_XADDR", endpoint)
++	for _, action := range []string{"GetProfile", "GetSnapshotUri", "GetStreamUri"} {
++		for _, profile := range []string{"feeder", "other", ""} {
++			body := "<Body><" + action + "><ProfileToken>" + profile + "</ProfileToken></" + action + "></Body>"
++			r := httptest.NewRequest("POST", endpoint, strings.NewReader(body))
++			w := httptest.NewRecorder()
++			onvifDeviceService(w, r)
++			want := 400
++			if profile == "feeder" {
++				want = 200
++			}
++			if w.Code != want {
++				t.Errorf("%s profile %q: got %d, want %d", action, profile, w.Code, want)
++			}
++		}
++	}
++}
++
++func TestEndpointLimits(t *testing.T) {
++	const endpoint = "http://192.0.2.10:1984/onvif/device_service"
++	const query = "<Body><GetProfiles/></Body>"
++	t.Setenv("BRIDGE_WSD_XADDR", endpoint)
++	for _, tc := range []struct{ method, dest, body string }{
++		{"GET", endpoint, query},
++		{"POST", "http://192.0.2.11:1984/onvif/device_service", query},
++		{"POST", endpoint, query + strings.Repeat(" ", 65536)},
++	} {
++		w := httptest.NewRecorder()
++		onvifDeviceService(w, httptest.NewRequest(tc.method, tc.dest, strings.NewReader(tc.body)))
++		if w.Code != 400 {
++			t.Errorf("got %d for %s %s", w.Code, tc.method, tc.dest)
++		}
++	}
++}
+diff --git a/internal/onvif/onvif.go b/internal/onvif/onvif.go
+index 6e73492..a6d06ac 100644
+--- a/internal/onvif/onvif.go
++++ b/internal/onvif/onvif.go
+@@ -8,7 +8,6 @@ import (
+ 	"os"
+ 	"strconv"
+ 	"strings"
+-	"time"
+ 
+ 	"github.com/AlexxIT/go2rtc/internal/api"
+ 	"github.com/AlexxIT/go2rtc/internal/app"
+@@ -59,9 +58,13 @@ func streamOnvif(rawURL string) (core.Producer, error) {
+ }
+ 
+ func onvifDeviceService(w http.ResponseWriter, r *http.Request) {
+-	b, err := io.ReadAll(r.Body)
++	if r.Method != http.MethodPost || "http://"+r.Host+"/onvif/device_service" != os.Getenv("BRIDGE_WSD_XADDR") {
++		http.Error(w, "unexpected endpoint", http.StatusBadRequest)
++		return
++	}
++	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 65536))
+ 	if err != nil {
+-		http.Error(w, err.Error(), http.StatusInternalServerError)
++		http.Error(w, "invalid body", http.StatusBadRequest)
+ 		return
+ 	}
+ 
+@@ -73,6 +76,13 @@ func onvifDeviceService(w http.ResponseWriter, r *http.Request) {
+ 
+ 	log.Trace().Msgf("[onvif] server request %s %s:\n%s", r.Method, r.RequestURI, b)
+ 
++	switch operation {
++	case onvif.MediaGetProfile, onvif.MediaGetStreamUri, onvif.MediaGetSnapshotUri:
++		if onvif.FindTagValue(b, "ProfileToken") != "feeder" {
++			http.Error(w, "unknown profile", http.StatusBadRequest)
++			return
++		}
++	}
+ 	switch operation {
+ 	case onvif.ServiceGetServiceCapabilities, // important for Hass
+ 		onvif.DeviceGetNetworkInterfaces, // important for Hass
+@@ -104,13 +114,6 @@ func onvifDeviceService(w http.ResponseWriter, r *http.Request) {
+ 		// important for Hass: SerialNumber (unique server ID)
+ 		b = onvif.GetDeviceInformationResponse("", "go2rtc", app.Version, r.Host)
+ 
+-	case onvif.DeviceSystemReboot:
+-		b = onvif.StaticResponse(operation)
+-
+-		time.AfterFunc(time.Second, func() {
+-			os.Exit(0)
+-		})
+-
+ 	case onvif.MediaGetVideoSources:
+ 		b = onvif.GetVideoSourcesResponse(streams.GetAllNames())
+ 
+@@ -119,7 +122,7 @@ func onvifDeviceService(w http.ResponseWriter, r *http.Request) {
+ 		b = onvif.GetProfilesResponse(streams.GetAllNames())
+ 
+ 	case onvif.MediaGetProfile:
+-		token := onvif.FindTagValue(b, "ProfileToken")
++		token := "feeder"
+ 		b = onvif.GetProfileResponse(token)
+ 
+ 	case onvif.MediaGetVideoSourceConfigurations:
+@@ -127,7 +130,7 @@ func onvifDeviceService(w http.ResponseWriter, r *http.Request) {
+ 		b = onvif.GetVideoSourceConfigurationsResponse(streams.GetAllNames())
+ 
+ 	case onvif.MediaGetVideoSourceConfiguration:
+-		token := onvif.FindTagValue(b, "ConfigurationToken")
++		token := "feeder"
+ 		b = onvif.GetVideoSourceConfigurationResponse(token)
+ 
+ 	case onvif.MediaGetStreamUri:
+@@ -136,14 +139,10 @@ func onvifDeviceService(w http.ResponseWriter, r *http.Request) {
+ 			host = r.Host // in case of Host without port
+ 		}
+ 
+-		uri := "rtsp://" + host + ":" + rtsp.Port + "/" + onvif.FindTagValue(b, "ProfileToken")
++		uri := "rtsp://" + host + ":" + rtsp.Port + "/feeder"
+ 		b = onvif.GetStreamUriResponse(uri)
+ 
+ 	case onvif.MediaGetSnapshotUri:
+-		if onvif.FindTagValue(b, "ProfileToken") != "feeder" {
+-			http.Error(w, "unknown profile", http.StatusBadRequest)
+-			return
+-		}
+ 		uri := "http://" + r.Host + "/onvif/snapshot"
+ 		b = onvif.GetSnapshotUriResponse(uri)
+ 
+diff --git a/internal/rtsp/rtsp.go b/internal/rtsp/rtsp.go
+index a11f973..515a51d 100644
+--- a/internal/rtsp/rtsp.go
++++ b/internal/rtsp/rtsp.go
+@@ -29,7 +29,7 @@ func Init() {
+ 
+ 	// default config
+ 	conf.Mod.Listen = ":8554"
+-	conf.Mod.DefaultQuery = "video&audio"
++	conf.Mod.DefaultQuery = "video"
+ 
+ 	app.LoadConfig(&conf)
+ 	app.Info["rtsp"] = conf.Mod
+@@ -167,8 +167,8 @@ func tcpHandler(conn *rtsp.Conn) {
+ 
+ 		switch msg {
+ 		case rtsp.MethodDescribe:
+-			if len(conn.URL.Path) == 0 {
+-				log.Warn().Msg("[rtsp] server empty URL on DESCRIBE")
++			if conn.URL.Path != "/feeder" || closer != nil {
++				log.Warn().Msg("[rtsp] unexpected stream request")
+ 				return
+ 			}
+ 
+@@ -183,46 +183,11 @@ func tcpHandler(conn *rtsp.Conn) {
+ 
+ 			conn.SessionName = app.UserAgent
+ 
+-			query := conn.URL.Query()
+-			conn.Medias = ParseQuery(query)
+-			if conn.Medias == nil {
+-				for _, media := range defaultMedias {
+-					conn.Medias = append(conn.Medias, media.Clone())
+-				}
++			// Offer outbound video only. Ignore client-selected media and backchannels.
++			for _, media := range defaultMedias {
++				conn.Medias = append(conn.Medias, media.Clone())
+ 			}
+ 
+-			if query.Get("backchannel") == "1" {
+-				conn.Medias = append(conn.Medias, &core.Media{
+-					Kind:      core.KindAudio,
+-					Direction: core.DirectionRecvonly,
+-					Codecs: []*core.Codec{
+-						{Name: core.CodecOpus, ClockRate: 48000, Channels: 2},
+-						{Name: core.CodecPCM, ClockRate: 16000},
+-						{Name: core.CodecPCMA, ClockRate: 16000},
+-						{Name: core.CodecPCMU, ClockRate: 16000},
+-						{Name: core.CodecPCM, ClockRate: 8000},
+-						{Name: core.CodecPCMA, ClockRate: 8000},
+-						{Name: core.CodecPCMU, ClockRate: 8000},
+-						{Name: core.CodecAAC, ClockRate: 8000},
+-						{Name: core.CodecAAC, ClockRate: 16000},
+-					},
+-				})
+-			}
+-
+-			if s := query.Get("pkt_size"); s != "" {
+-				conn.PacketSize = uint16(core.Atoi(s))
+-			}
+-
+-			// param name like ffmpeg style https://ffmpeg.org/ffmpeg-protocols.html
+-			if s := query.Get("log_level"); s != "" {
+-				if lvl, err := zerolog.ParseLevel(s); err == nil {
+-					level = lvl
+-				}
+-			}
+-
+-			// will help to protect looping requests to same source
+-			conn.Connection.Source = query.Get("source")
+-
+ 			if err := stream.AddConsumer(conn); err != nil {
+ 				log.WithLevel(level).Err(err).Str("stream", name).Msg("[rtsp]")
+ 				return
+@@ -232,31 +197,6 @@ func tcpHandler(conn *rtsp.Conn) {
+ 				stream.RemoveConsumer(conn)
+ 			}
+ 
+-		case rtsp.MethodAnnounce:
+-			if len(conn.URL.Path) == 0 {
+-				log.Warn().Msg("[rtsp] server empty URL on ANNOUNCE")
+-				return
+-			}
+-
+-			name = conn.URL.Path[1:]
+-
+-			stream := streams.Get(name)
+-			if stream == nil {
+-				return
+-			}
+-
+-			query := conn.URL.Query()
+-			if s := query.Get("timeout"); s != "" {
+-				conn.Timeout = core.Atoi(s)
+-			}
+-
+-			log.Debug().Str("stream", name).Msg("[rtsp] new producer")
+-
+-			stream.AddProducer(conn)
+-
+-			closer = func() {
+-				stream.RemoveProducer(conn)
+-			}
+ 		}
+ 	})
+ 
+diff --git a/main.go b/main.go
+index 9372e67..5d1c7c2 100644
+--- a/main.go
++++ b/main.go
+@@ -1,123 +1,53 @@
+ package main
+ 
+ import (
++	"io"
++	"net"
++	"os"
++	"regexp"
+ 	"slices"
++	"strings"
++
++	"golang.org/x/sys/unix"
+ 
+-	"github.com/AlexxIT/go2rtc/internal/alsa"
+ 	"github.com/AlexxIT/go2rtc/internal/api"
+-	"github.com/AlexxIT/go2rtc/internal/api/ws"
+ 	"github.com/AlexxIT/go2rtc/internal/app"
+ 	"github.com/AlexxIT/go2rtc/internal/bridgejpeg"
+ 	"github.com/AlexxIT/go2rtc/internal/bridgewsd"
+-	"github.com/AlexxIT/go2rtc/internal/bubble"
+-	"github.com/AlexxIT/go2rtc/internal/debug"
+-	"github.com/AlexxIT/go2rtc/internal/doorbird"
+-	"github.com/AlexxIT/go2rtc/internal/dvrip"
+-	"github.com/AlexxIT/go2rtc/internal/eseecloud"
+-	"github.com/AlexxIT/go2rtc/internal/flussonic"
+-	"github.com/AlexxIT/go2rtc/internal/gopro"
+-	"github.com/AlexxIT/go2rtc/internal/hass"
+-	"github.com/AlexxIT/go2rtc/internal/hls"
+-	"github.com/AlexxIT/go2rtc/internal/homekit"
+-	"github.com/AlexxIT/go2rtc/internal/http"
+-	"github.com/AlexxIT/go2rtc/internal/isapi"
+-	"github.com/AlexxIT/go2rtc/internal/ivideon"
+-	"github.com/AlexxIT/go2rtc/internal/kasa"
+-	"github.com/AlexxIT/go2rtc/internal/mjpeg"
+-	"github.com/AlexxIT/go2rtc/internal/mp4"
+-	"github.com/AlexxIT/go2rtc/internal/mpeg"
+-	"github.com/AlexxIT/go2rtc/internal/multitrans"
+-	"github.com/AlexxIT/go2rtc/internal/nest"
+-	"github.com/AlexxIT/go2rtc/internal/ngrok"
+ 	"github.com/AlexxIT/go2rtc/internal/onvif"
+ 	"github.com/AlexxIT/go2rtc/internal/petlibro"
+-	"github.com/AlexxIT/go2rtc/internal/pinggy"
+-	"github.com/AlexxIT/go2rtc/internal/ring"
+-	"github.com/AlexxIT/go2rtc/internal/roborock"
+-	"github.com/AlexxIT/go2rtc/internal/rtmp"
+ 	"github.com/AlexxIT/go2rtc/internal/rtsp"
+-	"github.com/AlexxIT/go2rtc/internal/srtp"
+ 	"github.com/AlexxIT/go2rtc/internal/streams"
+-	"github.com/AlexxIT/go2rtc/internal/tapo"
+-	"github.com/AlexxIT/go2rtc/internal/tuya"
+-	"github.com/AlexxIT/go2rtc/internal/v4l2"
+-	"github.com/AlexxIT/go2rtc/internal/webrtc"
+-	"github.com/AlexxIT/go2rtc/internal/webtorrent"
+-	"github.com/AlexxIT/go2rtc/internal/wyoming"
+-	"github.com/AlexxIT/go2rtc/internal/wyze"
+-	"github.com/AlexxIT/go2rtc/internal/xiaomi"
+-	"github.com/AlexxIT/go2rtc/internal/yandex"
+ 	"github.com/AlexxIT/go2rtc/pkg/shell"
+ )
+ 
+ func main() {
+-	// version will be set later from -buildvcs info, this used only as fallback
+-	app.Version = "1.9.14"
+-
+-	type module struct {
+-		name string
+-		init func()
++	// Read the root-opened identifier file before loading the template.
++	if unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0) != nil {
++		os.Exit(1)
+ 	}
+-
+-	modules := []module{
+-		{"", app.Init},    // init config and logs
+-		{"api", api.Init}, // init API before all others
+-		{"ws", ws.Init},   // init WS API endpoint
+-		{"", streams.Init},
+-		// Main sources and servers
+-		{"http", http.Init},     // rtsp source, HTTP server
+-		{"rtsp", rtsp.Init},     // rtsp source, RTSP server
+-		{"webrtc", webrtc.Init}, // webrtc source, WebRTC server
+-		// Main API
+-		{"mp4", mp4.Init},     // MP4 API
+-		{"hls", hls.Init},     // HLS API
+-		{"mjpeg", mjpeg.Init}, // MJPEG API
+-		// Other sources and servers
+-		{"hass", hass.Init},             // hass source, Hass API server
+-		{"homekit", homekit.Init},       // homekit source, HomeKit server
+-		{"onvif", onvif.Init},           // onvif source, ONVIF API server
+-		{"rtmp", rtmp.Init},             // rtmp source, RTMP server
+-		{"webtorrent", webtorrent.Init}, // webtorrent source, WebTorrent module
+-		{"wyoming", wyoming.Init},
+-		// Exec and script sources
+-		// Hardware sources
+-		{"alsa", alsa.Init},
+-		{"v4l2", v4l2.Init},
+-		// Other sources
+-		{"bubble", bubble.Init},
+-		{"bridgejpeg", bridgejpeg.Init},
+-		{"bridgewsd", bridgewsd.Init},
+-		{"doorbird", doorbird.Init},
+-		{"dvrip", dvrip.Init},
+-		{"eseecloud", eseecloud.Init},
+-		{"flussonic", flussonic.Init},
+-		{"gopro", gopro.Init},
+-		{"isapi", isapi.Init},
+-		{"ivideon", ivideon.Init},
+-		{"kasa", kasa.Init},
+-		{"mpegts", mpeg.Init},
+-		{"multitrans", multitrans.Init},
+-		{"nest", nest.Init},
+-		{"petlibro", petlibro.Init},
+-		{"ring", ring.Init},
+-		{"roborock", roborock.Init},
+-		{"tapo", tapo.Init},
+-		{"tuya", tuya.Init},
+-		{"wyze", wyze.Init},
+-		{"xiaomi", xiaomi.Init},
+-		{"yandex", yandex.Init},
+-		// Helper modules
+-		{"debug", debug.Init},
+-		{"ngrok", ngrok.Init},
+-		{"pinggy", pinggy.Init},
+-		{"srtp", srtp.Init},
++	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 128))
++	_ = os.Stdin.Close()
++	ip := net.ParseIP(os.Getenv("BRIDGE_FEEDER_IP"))
++	match := regexp.MustCompile("^PETLIBRO_UID=([A-Za-z0-9_-]{20})$").FindStringSubmatch(strings.TrimSuffix(string(raw), "\n"))
++	if net.ParseIP(os.Getenv("BRIDGE_ALLOWED_PEER")).To4() == nil || err != nil || ip.To4() == nil || match == nil {
++		os.Exit(1)
+ 	}
+-
+-	for _, m := range modules {
+-		if app.Modules == nil || m.name == "" || slices.Contains(app.Modules, m.name) {
+-			m.init()
+-		}
++	if os.Setenv("FEEDER_SRC", "petlibro://"+ip.String()+"?uid="+match[1]+"&quality=hd&audio=0") != nil {
++		os.Exit(1)
+ 	}
+-
++	app.Version = "1.9.14"
++	app.Init()
++	// Refuse the upstream defaults if the service couldn't load its template.
++	if !slices.Equal(app.Modules, []string{"api", "rtsp", "onvif", "bridgejpeg", "bridgewsd", "petlibro"}) || os.Getenv("FEEDER_SRC") == "" {
++		os.Exit(1)
++	}
++	api.Init()
++	streams.Init()
++	petlibro.Init()
++	rtsp.Init()
++	onvif.Init()
++	bridgejpeg.Init()
++	bridgewsd.Init()
+ 	shell.RunUntilSignal()
+ }
+diff --git a/pkg/rtsp/server.go b/pkg/rtsp/server.go
+index 343bdc6..8e1d4a5 100644
+--- a/pkg/rtsp/server.go
++++ b/pkg/rtsp/server.go
+@@ -65,12 +65,11 @@ func (c *Conn) Accept() error {
+ 		}
+ 
+ 		// Receiver: OPTIONS > DESCRIBE > SETUP... > PLAY > TEARDOWN
+-		// Sender: OPTIONS > ANNOUNCE > SETUP... > RECORD > TEARDOWN
+ 		switch req.Method {
+ 		case MethodOptions:
+ 			res := &tcp.Response{
+ 				Header: map[string][]string{
+-					"Public": {"OPTIONS, SETUP, TEARDOWN, DESCRIBE, PLAY, PAUSE, ANNOUNCE, RECORD"},
++					"Public": {"OPTIONS, SETUP, TEARDOWN, DESCRIBE, PLAY"},
+ 				},
+ 				Request: req,
+ 			}
+@@ -78,32 +77,8 @@ func (c *Conn) Accept() error {
+ 				return err
+ 			}
+ 
+-		case MethodAnnounce:
+-			if req.Header.Get("Content-Type") != "application/sdp" {
+-				return errors.New("wrong content type")
+-			}
+-
+-			c.SDP = string(req.Body) // for info
+-
+-			c.Medias, err = UnmarshalSDP(req.Body)
+-			if err != nil {
+-				return err
+-			}
+-
+-			// TODO: fix someday...
+-			for i, media := range c.Medias {
+-				track := core.NewReceiver(media, media.Codecs[0])
+-				track.ID = byte(i * 2)
+-				c.Receivers = append(c.Receivers, track)
+-			}
+-
+-			c.mode = core.ModePassiveProducer
+-			c.Fire(MethodAnnounce)
+-
+-			res := &tcp.Response{Request: req}
+-			if err = c.WriteResponse(res); err != nil {
+-				return err
+-			}
++		case MethodAnnounce, MethodRecord:
++			return errors.New("read-only camera")
+ 
+ 		case MethodDescribe:
+ 			c.mode = core.ModePassiveConsumer
+@@ -192,7 +167,7 @@ func (c *Conn) Accept() error {
+ 				return err
+ 			}
+ 
+-		case MethodRecord, MethodPlay:
++		case MethodPlay:
+ 			if c.mode == core.ModePassiveConsumer {
+ 				// stop unconfigured senders
+ 				for _, track := range c.Senders {

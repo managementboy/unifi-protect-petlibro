@@ -1,0 +1,17 @@
+*
+!/.gitignore
+!/.gitattributes
+!/LICENSE
+!/THIRD_PARTY_NOTICES
+!/*.md
+!/build.sh
+!/gateway/
+!/gateway/start
+!/gateway/dhcp
+!/gateway/test.sh
+!/gateway/template
+!/gateway/feeder-video.service
+!/patches/
+!/patches/*.patch
+!/docs/
+!/docs/*.md

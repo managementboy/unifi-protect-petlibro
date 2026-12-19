@@ -1,0 +1,47 @@
+# Petlibro camera for UniFi Protect
+
+Record video from a Petlibro Granary PLAF203 feeder in UniFi Protect using a Cloud Gateway Max. The gateway runs a small translator alongside Protect. You need a Linux machine for the build. You can turn it off after installation.
+
+**Experimental and unsupported.** The original installation recorded 1080p video and played it back in Protect. This repository adds security changes that have passed offline checks. The revised build still needs a hardware trial. Read [the field notes](docs/field-notes.md) before deciding whether to try it.
+
+## How it works
+
+The feeder supplies H.264 over its own LAN protocol. Protect expects an ONVIF camera. The translator gives Protect a camera to discover and a video stream to record.
+
+```text
+PLAF203 on Wi-Fi
+   |  local video over UDP 32761
+   v
+Cloud Gateway Max
+   |-- virtual camera with its own DHCP lease
+   |     |-- WS-Discovery     UDP 3702
+   |     |-- ONVIF and JPEG   TCP 1984
+   |     '-- RTSP video       TCP 8554
+   '-- UniFi Protect stores and plays the recordings
+```
+
+The service uses a Linux network namespace to give the virtual camera a separate network interface on the same LAN. Protect rejected a loopback address in the original trial. A distinct LAN device worked with [Protect's third-party camera workflow](https://help.ui.com/hc/en-us/articles/26301104828439-Third-Party-Cameras-in-UniFi-Protect).
+
+The live stream keeps its original H.264 video. FFmpeg decodes a still frame for previews. This project doesn't control meals, capture audio or require a Petlibro cloud password. It doesn't change Protect, the feeder firmware or the host firewall.
+
+## Before you start
+
+- Use a gateway you administer and can recover locally. Custom software on a router can interrupt the network and affect warranty coverage. Review [Ubiquiti's console guidance](https://help.ui.com/hc/en-us/articles/204909374-Connecting-to-UniFi-with-Debug-Tools-SSH).
+- Use a **trusted LAN**. The translator checks the gateway's source IP. The camera endpoints have no password authentication or TLS. Any untrusted device on that segment makes this setup unsuitable.
+- Check for an ARM64 UCG-Max, Protect storage, `br0`, a /24 IPv4 LAN, a gateway ending in `.1`, DHCP and a provisioned PLAF203. You need your camera's **20-character UID**. Confirm that you have it before changing the router.
+- Other consoles, firmware versions, feeder models and VLAN layouts need their own tests. The installer steps assume Linux administration experience.
+
+## Set up the camera
+
+1. [Check compatibility and build the translator](docs/install.md#1-check-the-equipment).
+2. [Install the service and configure your own device](docs/install.md#3-stage-the-files).
+3. [Run a timed trial and adopt the camera](docs/install.md#5-run-a-timed-trial).
+4. [Verify playback, monitor the service or roll back](docs/install.md#6-verify-recordings-and-enable-startup).
+
+Read [Security and review results](SECURITY.md) for what the checks cover, what remains untested and how to report a problem privately.
+
+## Source and license
+
+[MIT](LICENSE). The five patches apply in the order listed in [build.sh](build.sh) to a pinned revision of [mkaand/go2rtc](https://github.com/mkaand/go2rtc/tree/731865bb192c0d166db190929d732f8a63a98ea8), based on [AlexxIT/go2rtc](https://github.com/AlexxIT/go2rtc). The final patch narrows the earlier implementation to read-only video. See [third-party notices](THIRD_PARTY_NOTICES). Go dependencies and any FFmpeg build you obtain retain their own licenses. This repository distributes source only.
+
+This community project has no affiliation with Petlibro, TUTK or Ubiquiti.

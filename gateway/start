@@ -1,0 +1,126 @@
+#!/bin/bash
+# Keep all camera network state inside a disposable namespace.
+set -euo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+stage=preflight
+trap 'echo "Feeder video failed during $stage" >&2' ERR
+cd /data/feeder-video
+worker=$(id -u feeder-video)
+group=$(id -g feeder-video)
+(( worker > 0 && worker != 65534 && group > 0 && group != 65534 ))
+[[ $(stat -c '%u:%g:%a' .) == "0:$group:750" ]]
+check_file() {
+  [[ -f $1 && ! -L $1 && $(stat -c '%u:%g:%a' "$1") == "0:0:$2" ]]
+}
+for f in camera.env gateway-ip feeder-ip feeder-mac virtual-mac host-mac wsd-id template enabled; do
+  check_file "$f" 600
+done
+for f in translator ffmpeg; do check_file "$f" 755; done
+for f in start dhcp; do check_file "$f" 700; done
+exec 9>service.lock
+flock -n 9
+[[ ! -e /run/netns/fcampilot && ! -d /sys/class/net/camtest0 ]]
+bridge=br0
+gateway=$(cat gateway-ip)
+camera=$(cat feeder-ip)
+mac=$(cat feeder-mac)
+peer=$(cat virtual-mac)
+host=$(cat host-mac)
+original=$(cat "/sys/class/net/$bridge/address")
+[[ $gateway =~ ^([0-9]{1,3}\.){3}1$ ]]
+prefix=${gateway%.*}
+local_ip() {
+  [[ ${1%.*} == "$prefix" && ${1##*.} =~ ^[1-9][0-9]{0,2}$ ]] &&
+    (( ${1##*.} > 1 && ${1##*.} < 255 ))
+}
+local_ip "$camera"
+[[ $mac =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]]
+[[ $peer =~ ^fe(:[0-9a-f]{2}){5}$ && $host =~ ^fe(:[0-9a-f]{2}){5}$ ]]
+# A lower host port MAC could change the Linux bridge's own identity.
+[[ $peer != "$host" && $host > $original && $peer != "$original" ]]
+[[ $peer != "${mac,,}" && $host != "${mac,,}" ]]
+ip -o -4 addr show "$bridge" | awk -v g="$gateway/24" '$4==g{ok=1} END{exit !ok}'
+uid=$(sed -n 's/^PETLIBRO_UID=//p' camera.env)
+[[ $uid =~ ^[a-zA-Z0-9_-]{20}$ ]]
+BRIDGE_WSD_ID=$(cat wsd-id)
+[[ $BRIDGE_WSD_ID =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+rm -f -- lease lease.new
+ns() { ip netns exec fcampilot "$@"; }
+# shellcheck disable=SC2317
+cleanup() {
+  trap - ERR
+  trap "" TERM INT
+  set +e
+  for pid in "${video:-}" "${client:-}"; do
+    if [[ -n $pid ]]; then kill "$pid" 2>/dev/null; fi
+  done
+  for _ in {1..15}; do
+    if ! kill -0 "${video:-missing}" 2>/dev/null && ! kill -0 "${client:-missing}" 2>/dev/null; then break; fi
+    sleep 0.1
+  done
+  if [[ -e /sys/class/net/camtest0/address && $(cat /sys/class/net/camtest0/address) == "$host" ]]; then
+    ip link del camtest0
+  fi
+  ip netns del fcampilot
+  rm -f -- lease lease.new settings
+}
+stage=namespace
+ip netns add fcampilot
+trap cleanup EXIT
+trap 'exit 0' TERM INT
+ip link add camtest0 address "$host" type veth peer name cam0 address "$peer" netns fcampilot
+ip link set camtest0 master "$bridge"
+ip link set camtest0 up
+[[ $(cat "/sys/class/net/$bridge/address") == "$original" ]]
+if ns test -e /proc/sys/net/ipv6/conf/cam0/disable_ipv6; then
+  ns sysctl -qw net.ipv6.conf.cam0.disable_ipv6=1
+fi
+ns ip link set lo up
+ns ip link set cam0 up
+stage=dhcp
+ns busybox udhcpc -n -f -i cam0 -t 4 -T 3 -s "$PWD/dhcp" -x hostname:feeder-video 9>&- &
+client=$!
+for _ in {1..20}; do [[ -s lease ]] && break; sleep 1; done
+read -r addr _ <lease
+local_ip "$addr"
+[[ $addr != "$camera" ]]
+lease_ok() {
+  local leased expires now
+  read -r leased expires <lease || return 1
+  read -r now _ </proc/uptime
+  [[ $addr == "$leased" && $expires =~ ^[0-9]+$ ]] && (( ${now%%.*} < expires ))
+}
+check_camera() {
+  ns ping -c1 -W1 "$camera" >/dev/null 2>&1 || true
+  ns ip neigh show "$camera" dev cam0 | awk -v mac="$mac" '
+    $NF !~ /FAILED|INCOMPLETE/ {for(i=1;i<=NF;i++) if(tolower($i)==tolower(mac)) ok=1}
+    END{exit !ok}'
+}
+stage=identity
+lease_ok
+ns ip addr add "$addr/24" dev cam0
+check_camera
+sed "s/@ADDR@/$addr/g" template > settings
+chgrp "$group" settings
+chmod 640 settings
+stage=stream
+export BRIDGE_FEEDER_IP="$camera"
+export BRIDGE_WSD_IFACE=cam0 BRIDGE_ALLOWED_PEER="$gateway" BRIDGE_WSD_ID
+export BRIDGE_WSD_XADDR="http://$addr:1984/onvif/device_service" BRIDGE_DECODER="$PWD/ffmpeg"
+export GOMAXPROCS=1 GOMEMLIMIT=64MiB
+ns setpriv --reuid="$worker" --regid="$group" --clear-groups --no-new-privs \
+  --bounding-set=-all --inh-caps=-all --ambient-caps=-all "$PWD/translator" -config "$PWD/settings" 9>&- <camera.env >/dev/null 2>&1 &
+video=$!
+unset uid
+while [[ -f enabled ]]; do
+  stage=translator
+  kill -0 "$video"
+  stage=lease
+  kill -0 "$client"
+  lease_ok
+  stage=identity
+  check_camera
+  sleep 10 9>&- &
+  wait "$!"
+done
