@@ -53,7 +53,7 @@ Read [Security and review results](SECURITY.md) for what the checks cover, what 
 
 Thank you to Tanner Lane and the [Petlibro Local](https://github.com/tannerln7/Petlibro-Home-Assistant) contributors. Their work on [Petlibro support for go2rtc](https://github.com/tannerln7/go2rtc) lets the translator read video directly from the PLAF203 over the local network.
 
-[Alexey Khit's go2rtc](https://github.com/AlexxIT/go2rtc) provides the RTSP server and ONVIF support. We build from [mkaand's fork](https://github.com/mkaand/go2rtc/tree/731865bb192c0d166db190929d732f8a63a98ea8) and use [FFmpeg](https://ffmpeg.org/) to create JPEG previews for Protect.
+[Alexey Khit's go2rtc](https://github.com/AlexxIT/go2rtc) provides the RTSP server and ONVIF support. Our original build used [mkaand's fork](https://github.com/mkaand/go2rtc/tree/731865bb192c0d166db190929d732f8a63a98ea8). We now build from [Tanner Lane's release](https://github.com/tannerln7/go2rtc/tree/a1fd31fd43d26ec195339db032d8251e40222b04). [FFmpeg](https://ffmpeg.org/) creates JPEG previews for Protect.
 
 ## Source and license
 

@@ -2,7 +2,7 @@
 # Build from a pinned Git object in a private, disposable directory.
 set -euo pipefail
 umask 077
-revision=731865bb192c0d166db190929d732f8a63a98ea8
+revision=a1fd31fd43d26ec195339db032d8251e40222b04
 here=$(cd "$(dirname "$0")" && pwd)
 upstream=${1:?Usage: ./build.sh /path/to/go2rtc /new/path/to/translator}
 out=${2:?Specify an unused output path}

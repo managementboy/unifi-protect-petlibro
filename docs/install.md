@@ -29,20 +29,21 @@ The names `fcampilot`, `camtest0`, `feeder-video` (user, group and unit), `feede
 
 ## 2. Build on a Linux workstation
 
-Use an unprivileged user, Bash, Git, tar, GNU core utilities and a supported Go release compatible with Go 1.24 or newer. The test runner needs local UDP loopback, executable temporary space and Linux `/proc`. Review the scripts before running them.
+Use an unprivileged user, Bash, Git, tar, GNU core utilities and a supported Go release compatible with Go 1.26 or newer. The test runner needs local UDP loopback, executable temporary space and Linux `/proc`. Review the scripts before running them.
 
 ```bash
 git clone https://github.com/managementboy/unifi-protect-petlibro.git
-git clone https://github.com/mkaand/go2rtc.git
+git clone https://github.com/tannerln7/go2rtc.git
 cd unifi-protect-petlibro
 git rev-parse HEAD
 go version
 ./gateway/test.sh
+./cloudkey/test.sh
 ./build.sh ../go2rtc ../translator
 sha256sum ../translator
 ```
 
-The build reads Git object `731865bb192c0d166db190929d732f8a63a98ea8`, applies five patches in a temporary directory, tests four packages and cross-compiles for Linux ARM64. It refuses to overwrite an existing output. Keep the Go checksum database enabled. An initial build needs network access to download Go dependencies. With a populated module cache, set `GOPROXY=off` for an offline build. Use the resulting binary. A standard go2rtc download lacks these restrictions.
+The build reads Git object `a1fd31fd43d26ec195339db032d8251e40222b04`, applies five patches in a temporary directory, tests four packages and cross-compiles for Linux ARM64. It refuses to overwrite an existing output. Keep the Go checksum database enabled. An initial build needs network access to download Go dependencies. With a populated module cache, set `GOPROXY=off` for an offline build. Use the resulting binary. A standard go2rtc download lacks these restrictions.
 
 Obtain a maintained, trusted Linux ARM64 FFmpeg binary separately. Verify its publisher and integrity before copying it. Use a build that supports the target kernel, pipe input and output, H.264 decoding, scaling and MJPEG encoding. A static binary avoids reliance on missing gateway libraries. [FFmpeg lists download sources](https://ffmpeg.org/download.html). Record the version and SHA-256 of both executables. A matching checksum after upload verifies transfer integrity only.
 

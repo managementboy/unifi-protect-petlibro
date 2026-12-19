@@ -521,7 +521,7 @@ index 9372e67..5d1c7c2 100644
  
  func main() {
 -	// version will be set later from -buildvcs info, this used only as fallback
--	app.Version = "1.9.14"
+-	app.Version = "1.9.15"
 -
 -	type module struct {
 -		name string
@@ -599,7 +599,7 @@ index 9372e67..5d1c7c2 100644
 +		os.Exit(1)
  	}
 -
-+	app.Version = "1.9.14"
++	app.Version = "1.9.15"
 +	app.Init()
 +	// Refuse the upstream defaults if the service couldn't load its template.
 +	if !slices.Equal(app.Modules, []string{"api", "rtsp", "onvif", "bridgejpeg", "bridgewsd", "petlibro"}) || os.Getenv("FEEDER_SRC") == "" {

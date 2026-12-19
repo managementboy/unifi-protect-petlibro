@@ -28,9 +28,11 @@ This was a bounded source and offline release review. Claude and Antigravity rev
 | Network and recovery | Disabled IPv6 on the virtual LAN interface, bounded DHCP inputs and documented manual recovery. Ran shell syntax, ShellCheck and lease tests. |
 | Publication | Used a fresh Git history, reviewed the file list and MIT notices, and checked staged content for private identifiers, addresses, credentials and binary material. |
 
-Two clean offline Linux ARM64 builds with Go 1.24.12 produced the same SHA-256, `ce9f39446101cab89b31de65bf0a1012674a202c9834f5494375cf05cbe110cc`. Toolchain changes can change that hash. Use a supported Go release for your build.
+For the previous pin (`731865bb`), two clean offline Linux ARM64 builds with Go 1.24.12 produced the same SHA-256, `ce9f39446101cab89b31de65bf0a1012674a202c9834f5494375cf05cbe110cc`. Toolchain changes can change that hash. Use a supported Go release for your build.
 
-In an isolated network with a dummy identifier, a native build answered ONVIF profile and stream URI requests and RTSP OPTIONS. General configuration and stream-list requests returned 404. A snapshot with a source override returned 400. A separate FFmpeg check converted synthetic H.264 to a 640 × 360 JPEG.
+The update to `v1.9.15-petlibro.1` passed the launcher checks and four Go package tests. An isolated Linux ARM64 cross-build with Go 1.27.5 produced SHA-256 `0e47a7d302f60638fba620c98dbf92e5ca6e3c6535d631aa6a0ba94817d50347`. This is a build result only.
+
+Before that update, in an isolated network with a dummy identifier, a native build answered ONVIF profile and stream URI requests and RTSP OPTIONS. General configuration and stream-list requests returned 404. A snapshot with a source override returned 400. A separate FFmpeg check converted synthetic H.264 to a 640 × 360 JPEG.
 
 This review covered the integration source. It excluded a full audit of upstream dependencies, FFmpeg, firmware and Protect. The revised service account and UID handoff still need a runtime check on the target OS. We haven't tested the revised build with a physical feeder, a real Protect adoption, a gateway reboot or a firmware upgrade. See [field results for the earlier prototype](docs/field-notes.md).
 
