@@ -10,7 +10,13 @@ Use this project only on a trusted LAN where you control the gateway and the dev
 - **Decoder.** FFmpeg receives H.264 over a pipe and a minimal environment. It shares the worker's account and namespace. Use a maintained build. Limits on snapshot size and concurrency don't bound every upstream allocation.
 - **Recovery.** The service checks DHCP and the neighbor table. A cached MAC can outlive a disconnected camera. A forced shutdown can leave stale interfaces. Follow the [recovery steps](docs/install.md#stop-and-roll-back) before restarting.
 
-## Prepublication review
+## CloudKey extension
+
+The [CloudKey launcher](docs/cloudkey.md) uses a dedicated point-to-point link and a routed camera. The only configured application peer is the CloudKey end of that link. The launcher checks IPv4 input, blocks forwarding and applies default-deny rules inside its network namespace before the interfaces come up. DHCP still runs as root with a reduced capability set. No source-IP check can authenticate the physical feeder across a router. Confirm the DHCP reservation and hardware identity before activation.
+
+Claude and Antigravity reviewed the initial CloudKey launcher. Their feedback led to changes in the public namespace and DHCP controls. The address parser and generated rule arguments passed offline checks. The review did not validate the final firewall on the target kernel. A forced kill may leave stale interfaces. Use the documented recovery procedure and avoid deleting interfaces based only on their names.
+
+## Original gateway prepublication review
 
 This was a bounded source and offline release review. Claude and Antigravity reviewed sanitized candidate code in two rounds. Their feedback informed changes to the service account, camera UID handoff, decoder limits and protocol handlers. They didn't certify the final revision. No live camera, controller or recorder was part of this audit.
 

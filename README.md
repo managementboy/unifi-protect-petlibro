@@ -1,8 +1,17 @@
 # Petlibro camera for UniFi Protect
 
-Record video from a Petlibro Granary PLAF203 feeder in UniFi Protect using a Cloud Gateway Max. The gateway runs a small translator alongside Protect. You need a Linux machine for the build. You can turn it off after installation.
+Record video from a Petlibro Granary PLAF203 feeder in UniFi Protect using a UniFi console. The console runs a small translator alongside Protect. You need a Linux machine for the build. You can turn it off after installation.
 
 **Experimental and unsupported.** The original installation recorded 1080p video and played it back in Protect. This repository adds security changes that have passed offline checks. The revised build still needs a hardware trial. Read [the field notes](docs/field-notes.md) before deciding whether to try it.
+
+## Choose your console
+
+| Console | Network layout | Verification |
+| --- | --- | --- |
+| [Cloud Gateway Max](docs/install.md) | Gateway and Protect on the same console, feeder on the LAN | The original installation recorded and played 1080p video. |
+| [CloudKey Gen2 Plus](docs/cloudkey.md) | Separate router, feeder on a routed IoT subnet | A site-specific standby test passed. Live adoption and recording remain unverified. |
+
+Use the guide for your console. The launchers use different interfaces, addressing and local files. The diagram and steps below describe the Cloud Gateway Max.
 
 ## How it works
 

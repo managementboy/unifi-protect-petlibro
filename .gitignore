@@ -15,3 +15,6 @@
 !/patches/*.patch
 !/docs/
 !/docs/*.md
+!/cloudkey/
+!/cloudkey/start
+!/cloudkey/test.sh
