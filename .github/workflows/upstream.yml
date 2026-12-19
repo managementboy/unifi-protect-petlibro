@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '23 3 * * *'
   workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Full commit verified for a Petlibro release after seven days
+        required: false
+        type: string
   pull_request:
   push:
     branches: [main]
@@ -24,6 +29,7 @@ jobs:
           persist-credentials: false
       - id: check
         env:
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
           GH_TOKEN: ${{ github.token }}
         run: python3 maintenance/watch.py
 
