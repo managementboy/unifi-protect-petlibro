@@ -49,6 +49,8 @@ The live stream keeps its original H.264 video. FFmpeg decodes a still frame for
 
 Read [Security and review results](SECURITY.md) for what the checks cover, what remains untested and how to report a problem privately.
 
+See [Review upstream updates](docs/updates.md) for daily dependency checks, candidate builds and the console update procedure.
+
 ## Acknowledgements
 
 Thank you to Tanner Lane and the [Petlibro Local](https://github.com/tannerln7/Petlibro-Home-Assistant) contributors. Their work on [Petlibro support for go2rtc](https://github.com/tannerln7/go2rtc) lets the translator read video directly from the PLAF203 over the local network.

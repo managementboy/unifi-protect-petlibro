@@ -18,3 +18,11 @@
 !/cloudkey/
 !/cloudkey/start
 !/cloudkey/test.sh
+!/.github/
+!/.github/workflows/
+!/.github/workflows/upstream.yml
+!/.github/dependabot.yml
+!/maintenance/
+!/maintenance/watch.py
+!/maintenance/test_watch.py
+!/maintenance/check.sh
