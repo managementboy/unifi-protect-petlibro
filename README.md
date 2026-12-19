@@ -49,8 +49,14 @@ The live stream keeps its original H.264 video. FFmpeg decodes a still frame for
 
 Read [Security and review results](SECURITY.md) for what the checks cover, what remains untested and how to report a problem privately.
 
+## Acknowledgements
+
+Thank you to Tanner Lane and the [Petlibro Local](https://github.com/tannerln7/Petlibro-Home-Assistant) contributors. Their work on [Petlibro support for go2rtc](https://github.com/tannerln7/go2rtc) lets the translator read video directly from the PLAF203 over the local network.
+
+[Alexey Khit's go2rtc](https://github.com/AlexxIT/go2rtc) provides the RTSP server and ONVIF support. We build from [mkaand's fork](https://github.com/mkaand/go2rtc/tree/731865bb192c0d166db190929d732f8a63a98ea8) and use [FFmpeg](https://ffmpeg.org/) to create JPEG previews for Protect.
+
 ## Source and license
 
-[MIT](LICENSE). The five patches apply in the order listed in [build.sh](build.sh) to a pinned revision of [mkaand/go2rtc](https://github.com/mkaand/go2rtc/tree/731865bb192c0d166db190929d732f8a63a98ea8), based on [AlexxIT/go2rtc](https://github.com/AlexxIT/go2rtc). The final patch narrows the earlier implementation to read-only video. See [third-party notices](THIRD_PARTY_NOTICES). Go dependencies and any FFmpeg build you obtain retain their own licenses. This repository distributes source only.
+This project distributes source under the [MIT license](LICENSE). The [build script](build.sh) applies five patches to a pinned revision of the fork. The final patch limits camera access to read-only video. See the [third-party notices](THIRD_PARTY_NOTICES) for both upstream MIT licenses. Go dependencies and any FFmpeg build you obtain retain their own licenses.
 
 This community project has no affiliation with Petlibro, TUTK or Ubiquiti.
