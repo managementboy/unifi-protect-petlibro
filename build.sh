@@ -13,10 +13,10 @@ export GOFLAGS="" GOTOOLCHAIN=local GIT_NO_REPLACE_OBJECTS=1 GOWORK=off CGO_ENAB
 git -C "$upstream" archive --format=tar "$revision" | tar -xf - -C "$tmp"
 (
   cd "$tmp"
-  for patch in disable-exec-ffmpeg restrict-peers fixed-snapshot ws-discovery read-only-camera; do
+  for patch in disable-exec-ffmpeg restrict-peers fixed-snapshot ws-discovery read-only-camera motion; do
     git apply --whitespace=error "$here/patches/$patch.patch"
   done
-  go test -mod=readonly ./internal/bridgepeer ./internal/bridgejpeg ./internal/bridgewsd ./internal/onvif
+  go test -mod=readonly ./internal/bridgemotion ./internal/bridgepeer ./internal/bridgejpeg ./internal/bridgewsd ./internal/onvif
   GOOS=linux GOARCH=arm64 go build -mod=readonly -buildvcs=false -trimpath -o translator .
 )
 ( set -C; cat "$tmp/translator" >"$out" )

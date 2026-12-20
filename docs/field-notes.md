@@ -27,4 +27,4 @@ The original preview decoder was a static ARM EABI [FFmpeg 7.0.2 build](https://
 
 The trial used the first four patches and an earlier supervisor. The public version adds a fifth patch, a dedicated account, a narrower set of modules and stricter handling of camera identity, network peers, stream requests and decoder input. Keep the scripts, template and binary from the same revision together.
 
-The revised build has passed [offline checks](../SECURITY.md). We haven't repeated the physical trial with that build. Full console reboot, firmware upgrades, DHCP address changes, other models and long-term recording remain unverified.
+The [motion build](motion.md) passed [offline checks](../SECURITY.md) and a Cloud Gateway Max trial with live video, recorded playback and a motion event in the Protect event feed. Full console reboot, firmware upgrades, DHCP address changes, other models and long-term recording remain unverified.

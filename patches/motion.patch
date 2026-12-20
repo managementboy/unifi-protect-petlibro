@@ -1,0 +1,564 @@
+diff --git a/internal/bridgejpeg/snapshot.go b/internal/bridgejpeg/snapshot.go
+index 38d1671..439fe54 100644
+--- a/internal/bridgejpeg/snapshot.go
++++ b/internal/bridgejpeg/snapshot.go
+@@ -17,6 +17,7 @@ import (
+ 	"github.com/AlexxIT/go2rtc/pkg/magic"
+ )
+ 
++var decoder = make(chan struct{}, 1)
+ var slot = make(chan struct{}, 1)
+ 
+ func Init() { api.HandleFunc("/onvif/snapshot", handle) }
+@@ -135,13 +136,40 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
+ }
+ 
+ func decode(ctx context.Context, frame []byte) ([]byte, error) {
++	select {
++	case decoder <- struct{}{}:
++		defer func() { <-decoder }()
++	case <-ctx.Done():
++		return nil, ctx.Err()
++	}
++	return scaled(ctx, frame, "scale=640:-2")
++}
++
++// MotionJPEG yields to user snapshots. Both paths use the same fixed decoder and limit.
++func MotionJPEG(frame []byte) []byte {
++	select {
++	case decoder <- struct{}{}:
++	default:
++		return nil
++	}
++	defer func() { <-decoder }()
++	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++	defer cancel()
++	b, err := scaled(ctx, frame, "scale=128:72")
++	if err != nil {
++		return []byte{}
++	}
++	return b
++}
++
++func scaled(ctx context.Context, frame []byte, scale string) ([]byte, error) {
+ 	path := os.Getenv("BRIDGE_DECODER")
+ 	if path == "" {
+ 		return nil, errors.New("decoder not configured")
+ 	}
+ 	// This is an ONVIF preview only; the live stream remains full resolution.
+ 	// A 640-pixel preview reduced peak memory use on a small controller.
+-	cmd := exec.CommandContext(ctx, path, "-v", "error", "-threads", "1", "-protocol_whitelist", "pipe", "-f", "h264", "-c:v", "h264", "-i", "pipe:0", "-frames:v", "1", "-vf", "scale=640:-2", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1")
++	cmd := exec.CommandContext(ctx, path, "-v", "error", "-threads", "1", "-protocol_whitelist", "pipe", "-f", "h264", "-c:v", "h264", "-i", "pipe:0", "-frames:v", "1", "-vf", scale, "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1")
+ 	cmd.Dir = "/"
+ 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
+ 	cmd.WaitDelay = 2 * time.Second
+diff --git a/internal/bridgemotion/detect.go b/internal/bridgemotion/detect.go
+new file mode 100644
+index 0000000..9049cb5
+--- /dev/null
++++ b/internal/bridgemotion/detect.go
+@@ -0,0 +1,119 @@
++// Package bridgemotion samples a single stream without opening a second camera session.
++package bridgemotion
++
++import (
++	"bytes"
++	"image"
++	"image/jpeg"
++	"sync"
++	"time"
++)
++
++// A sample never queues behind the decoder. Capturing the timestamp before
++// decoding lets us ignore a slow result and bound the life of a motion event.
++var worker = make(chan struct{}, 1)
++var nextSample time.Time
++var previous grid
++var previousAt time.Time
++var stats struct {
++	sync.Mutex
++	Samples, Errors int
++	Until           time.Time
++	Changed         chan struct{}
++}
++
++type grid [36][64]int
++
++func Sample(frame []byte, decode func([]byte) []byte) {
++	if len(frame) == 0 || len(frame) > 2<<20 || !subscribed() {
++		return
++	}
++	select {
++	case worker <- struct{}{}:
++	default:
++		return
++	}
++	now := time.Now()
++	if now.Before(nextSample) {
++		<-worker
++		return
++	}
++	nextSample = now.Add(850 * time.Millisecond)
++	data := bytes.Clone(frame)
++	go func() {
++		defer func() { <-worker }()
++		b := decode(data)
++		if b == nil {
++			return
++		}
++		g, ok := reduce(b)
++		if !ok || time.Since(now) > 3*time.Second {
++			stats.Lock()
++			stats.Errors++
++			stats.Unlock()
++			return
++		}
++		moving := now.Sub(previousAt) < 5*time.Second && differs(previous, g)
++		previous, previousAt = g, now
++		stats.Lock()
++		stats.Samples++
++		if moving {
++			stats.Until = now.Add(10 * time.Second)
++			if stats.Changed != nil {
++				close(stats.Changed)
++				stats.Changed = nil
++			}
++		}
++		stats.Unlock()
++	}()
++}
++
++func reduce(b []byte) (grid, bool) {
++	var g grid
++	cfg, err := jpeg.DecodeConfig(bytes.NewReader(b))
++	if err != nil || cfg.Width != 128 || cfg.Height != 72 {
++		return g, false
++	}
++	img, err := jpeg.Decode(bytes.NewReader(b))
++	if err != nil {
++		return g, false
++	}
++	yuv, ok := img.(*image.YCbCr)
++	if !ok {
++		return g, false
++	}
++	for y := range g {
++		for x := range g[y] {
++			n := yuv.YOffset(x*2, y*2)
++			g[y][x] = (int(yuv.Y[n]) + int(yuv.Y[n+1]) + int(yuv.Y[n+yuv.YStride]) + int(yuv.Y[n+yuv.YStride+1])) / 4
++		}
++	}
++	return g, true
++}
++
++// Remove a uniform exposure shift and require a cluster of changed cells.
++// This indicates movement, not identification of a particular animal.
++func differs(a, b grid) bool {
++	var sum int
++	for y := range a {
++		for x := range a[y] {
++			sum += b[y][x] - a[y][x]
++		}
++	}
++	shift := sum / (64 * 36)
++	var blocks [9][16]int
++	var changed, dense int
++	for y := range a {
++		for x := range a[y] {
++			d := b[y][x] - a[y][x] - shift
++			if d > 24 || d < -24 {
++				changed++
++				blocks[y/4][x/4]++
++				if blocks[y/4][x/4] == 7 {
++					dense++
++				}
++			}
++		}
++	}
++	return changed >= 46 && dense >= 2 && !(changed > 1400 && (shift > 40 || shift < -40))
++}
+diff --git a/internal/bridgemotion/events.go b/internal/bridgemotion/events.go
+new file mode 100644
+index 0000000..de4b309
+--- /dev/null
++++ b/internal/bridgemotion/events.go
+@@ -0,0 +1,193 @@
++package bridgemotion
++
++import (
++	"crypto/rand"
++	"encoding/hex"
++	"fmt"
++	"net/http"
++	"net/netip"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/AlexxIT/go2rtc/pkg/onvif"
++)
++
++const path = "/onvif/events"
++const life = 5 * time.Minute
++const envelope = `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing" xmlns:tev="http://www.onvif.org/ver10/events/wsdl" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:wstop="http://docs.oasis-open.org/wsn/t-1" xmlns:tns1="http://www.onvif.org/ver10/topics" xmlns:tt="http://www.onvif.org/ver10/schema" xmlns:xs="http://www.w3.org/2001/XMLSchema">`
++const topic = "tns1:RuleEngine/CellMotionDetector/Motion"
++const props = `<tev:GetEventPropertiesResponse><tev:TopicNamespaceLocation>http://www.onvif.org/onvif/ver10/topics/topicns.xml</tev:TopicNamespaceLocation><wsnt:FixedTopicSet>true</wsnt:FixedTopicSet><wstop:TopicSet><tns1:RuleEngine><CellMotionDetector><Motion wstop:topic="true"><tt:MessageDescription IsProperty="true"><tt:Source><tt:SimpleItemDescription Name="VideoSourceConfigurationToken" Type="tt:ReferenceToken"/><tt:SimpleItemDescription Name="VideoAnalyticsConfigurationToken" Type="tt:ReferenceToken"/><tt:SimpleItemDescription Name="Rule" Type="xs:string"/></tt:Source><tt:Data><tt:SimpleItemDescription Name="IsMotion" Type="xs:boolean"/></tt:Data></tt:MessageDescription></Motion></CellMotionDetector></tns1:RuleEngine></wstop:TopicSet><wsnt:TopicExpressionDialect>http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet</wsnt:TopicExpressionDialect><wsnt:TopicExpressionDialect>http://docs.oasis-open.org/wsn/t-1/TopicExpression/Concrete</wsnt:TopicExpressionDialect><tev:MessageContentSchemaLocation>http://www.onvif.org/onvif/ver10/schema/onvif.xsd</tev:MessageContentSchemaLocation></tev:GetEventPropertiesResponse>`
++
++type subscription struct {
++	expires                   time.Time
++	initialized, active, busy bool
++}
++
++var mu sync.Mutex
++var subs = map[string]*subscription{}
++
++func subscribed() bool {
++	mu.Lock()
++	defer mu.Unlock()
++	for _, s := range subs {
++		if time.Now().Before(s.expires) {
++			return true
++		}
++	}
++	return false
++}
++func timestamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
++func reply(w http.ResponseWriter, body string) {
++	w.Header().Set("Content-Type", "application/soap+xml; charset=utf-8")
++	fmt.Fprint(w, envelope, "<s:Body>", body, "</s:Body></s:Envelope>")
++}
++func times(now, end time.Time) string {
++	return "<tev:CurrentTime>" + timestamp(now) + "</tev:CurrentTime><tev:TerminationTime>" + timestamp(end) + "</tev:TerminationTime>"
++}
++func fault(w http.ResponseWriter, reason string, status int) {
++	w.Header().Set("Content-Type", "application/soap+xml; charset=utf-8")
++	w.WriteHeader(status)
++	reply(w, "<s:Fault><s:Code><s:Value>s:Sender</s:Value></s:Code><s:Reason><s:Text xml:lang=\"en\">"+reason+"</s:Text></s:Reason></s:Fault>")
++}
++
++func Handle(w http.ResponseWriter, r *http.Request, op string, b []byte) bool {
++	addr := r.URL.Path
++	if hp, err := netip.ParseAddrPort(r.Host); err != nil || !hp.Addr().Is4() || hp.Port() != 1984 {
++		fault(w, "invalid host", 400)
++		return true
++	}
++	if addr != path && !strings.HasPrefix(addr, path+"/") && op != "CreatePullPointSubscription" && op != "GetEventProperties" {
++		return false
++	}
++	now := time.Now()
++	switch op {
++	case "GetMotionStatus":
++		mu.Lock()
++		count := 0
++		for _, s := range subs {
++			if s.expires.After(now) {
++				count++
++			}
++		}
++		mu.Unlock()
++		stats.Lock()
++		samples, errors, active := stats.Samples, stats.Errors, now.Before(stats.Until)
++		stats.Unlock()
++		reply(w, fmt.Sprintf(`<Status subscribers="%d" samples="%d" errors="%d" motion="%t"/>`, count, samples, errors, active))
++	case "GetEventProperties":
++		reply(w, props)
++	case "GetServiceCapabilities":
++		reply(w, `<tev:GetServiceCapabilitiesResponse><tev:Capabilities WSSubscriptionPolicySupport="false" WSPullPointSupport="true" WSPausableSubscriptionManagerInterfaceSupport="false" MaxPullPoints="8"/></tev:GetServiceCapabilitiesResponse>`)
++	case "CreatePullPointSubscription":
++		var id [12]byte
++		rand.Read(id[:])
++		key := path + "/" + hex.EncodeToString(id[:])
++		mu.Lock()
++		for k, s := range subs {
++			if !s.expires.After(now) {
++				delete(subs, k)
++			}
++		}
++		if len(subs) >= 8 {
++			mu.Unlock()
++			fault(w, "busy", 503)
++			return true
++		}
++		end := now.Add(life)
++		subs[key] = &subscription{expires: end}
++		mu.Unlock()
++		reply(w, "<tev:CreatePullPointSubscriptionResponse><tev:SubscriptionReference><wsa:Address>http://"+r.Host+key+"</wsa:Address></tev:SubscriptionReference><wsnt:CurrentTime>"+timestamp(now)+"</wsnt:CurrentTime><wsnt:TerminationTime>"+timestamp(end)+"</wsnt:TerminationTime></tev:CreatePullPointSubscriptionResponse>")
++	default:
++		if addr == path {
++			fault(w, "unsupported", 400)
++			return true
++		}
++		mu.Lock()
++		sub := subs[addr]
++		if sub == nil || !sub.expires.After(now) {
++			mu.Unlock()
++			fault(w, "expired", 404)
++			return true
++		}
++		switch op {
++		case "Unsubscribe":
++			delete(subs, addr)
++			mu.Unlock()
++			reply(w, "<wsnt:UnsubscribeResponse/>")
++		case "Renew":
++			sub.expires = now.Add(life)
++			end := sub.expires
++			mu.Unlock()
++			reply(w, "<wsnt:RenewResponse><wsnt:TerminationTime>"+timestamp(end)+"</wsnt:TerminationTime><wsnt:CurrentTime>"+timestamp(now)+"</wsnt:CurrentTime></wsnt:RenewResponse>")
++		case "SetSynchronizationPoint":
++			sub.initialized = false
++			mu.Unlock()
++			reply(w, "<tev:SetSynchronizationPointResponse/>")
++		case "PullMessages":
++			if sub.busy {
++				mu.Unlock()
++				fault(w, "already waiting", 409)
++				return true
++			}
++			sub.busy = true
++			mu.Unlock()
++			defer func() { mu.Lock(); sub.busy = false; mu.Unlock() }()
++			delay := time.Duration(15) * time.Second
++			raw := strings.TrimSpace(onvif.FindTagValue(b, "Timeout"))
++			raw = strings.TrimPrefix(strings.TrimPrefix(raw, "P0DT"), "PT")
++			if d, e := time.ParseDuration(strings.ToLower(raw)); e == nil {
++				delay = min(25*time.Second, max(0, d))
++			}
++			pull(w, r, sub, now.Add(delay))
++		default:
++			mu.Unlock()
++			fault(w, "unsupported", 400)
++		}
++	}
++	return true
++}
++func pull(w http.ResponseWriter, r *http.Request, sub *subscription, deadline time.Time) {
++	for {
++		stats.Lock()
++		if stats.Changed == nil {
++			stats.Changed = make(chan struct{})
++		}
++		until, wake := stats.Until, stats.Changed
++		stats.Unlock()
++		now := time.Now()
++		active := until.After(now)
++		mu.Lock()
++		end := sub.expires
++		if subs[r.URL.Path] != sub || !now.Before(end) {
++			mu.Unlock()
++			fault(w, "expired", 404)
++			return
++		}
++		note := ""
++		if !sub.initialized || active != sub.active {
++			operation := "Changed"
++			if !sub.initialized {
++				operation = "Initialized"
++			}
++			sub.active, sub.initialized = active, true
++			note = `<wsnt:NotificationMessage><wsnt:Topic Dialect="http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet">` + topic + `</wsnt:Topic><wsnt:Message><tt:Message UtcTime="` + timestamp(now) + `" PropertyOperation="` + operation + `"><tt:Source><tt:SimpleItem Name="VideoSourceConfigurationToken" Value="feeder"/><tt:SimpleItem Name="VideoAnalyticsConfigurationToken" Value="feeder"/><tt:SimpleItem Name="Rule" Value="Motion"/></tt:Source><tt:Data><tt:SimpleItem Name="IsMotion" Value="` + strconv.FormatBool(active) + `"/></tt:Data></tt:Message></wsnt:Message></wsnt:NotificationMessage>`
++		}
++		mu.Unlock()
++		if note != "" || !now.Before(deadline) {
++			reply(w, "<tev:PullMessagesResponse>"+times(now, end)+note+"</tev:PullMessagesResponse>")
++			return
++		}
++		wait := min(time.Until(deadline), time.Until(end))
++		if active {
++			wait = min(wait, time.Until(until))
++		}
++		select {
++		case <-r.Context().Done():
++			return
++		case <-wake:
++		case <-time.After(wait):
++		}
++	}
++}
+diff --git a/internal/bridgemotion/events_test.go b/internal/bridgemotion/events_test.go
+new file mode 100644
+index 0000000..999903a
+--- /dev/null
++++ b/internal/bridgemotion/events_test.go
+@@ -0,0 +1,104 @@
++package bridgemotion
++
++import (
++	"context"
++	"encoding/xml"
++	"github.com/AlexxIT/go2rtc/pkg/onvif"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"time"
++)
++
++func TestGrid(t *testing.T) {
++	var a, b grid
++	for y := range a {
++		for x := range a[y] {
++			a[y][x] = 70
++			b[y][x] = 120
++		}
++	}
++	if differs(a, b) || differs(a, a) {
++		t.Fatal("lighting")
++	}
++	b[2][3] = 10
++	if differs(a, b) {
++		t.Fatal("noise")
++	}
++	for y := 5; y < 15; y++ {
++		for x := 18; x < 30; x++ {
++			b[y][x] = 200
++		}
++	}
++	if !differs(a, b) {
++		t.Fatal("movement missed")
++	}
++	if _, ok := reduce([]byte("bad")); ok {
++		t.Fatal("bad frame")
++	}
++}
++func TestEvents(t *testing.T) {
++	subs = map[string]*subscription{}
++	defer func() { subs = map[string]*subscription{}; stats.Until = time.Time{} }()
++	invoke := func(p, op string, code int) string {
++		w := httptest.NewRecorder()
++		r := httptest.NewRequest("POST", "http://192.0.2.1:1984"+p, nil)
++		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
++		defer cancel()
++		if !Handle(w, r.WithContext(ctx), op, nil) || w.Code != code {
++			t.Fatalf("%s status %d", op, w.Code)
++		}
++		if code == 200 {
++			var v struct{ XMLName xml.Name }
++			if err := xml.Unmarshal(w.Body.Bytes(), &v); err != nil || v.XMLName.Local != "Envelope" {
++				t.Fatal("invalid xml", err)
++			}
++		}
++		return w.Body.String()
++	}
++	invoke(path, "GetEventProperties", 200)
++	invoke(path, "GetServiceCapabilities", 200)
++	invoke(path, "Subscribe", 400)
++	key := strings.TrimPrefix(onvif.FindTagValue([]byte(invoke(path, "CreatePullPointSubscription", 200)), "Address"), "http://192.0.2.1:1984")
++	if !subscribed() || !strings.HasPrefix(key, path+"/") {
++		t.Fatal("subscription")
++	}
++	expect := func(op, value string) {
++		s := invoke(key, "PullMessages", 200)
++		if !strings.Contains(s, op) || !strings.Contains(s, `Name="IsMotion" Value="`+value+`"`) {
++			t.Fatal(s)
++		}
++	}
++	expect("Initialized", "false")
++	stats.Until = time.Now().Add(150 * time.Millisecond)
++	expect("Changed", "true")
++	expect("Changed", "false")
++	invoke(key, "Renew", 200)
++	invoke(key, "SetSynchronizationPoint", 200)
++	expect("Initialized", "false")
++	invoke(key, "Unsubscribe", 200)
++	invoke(key, "PullMessages", 404)
++	if subscribed() {
++		t.Fatal("leaked subscription")
++	}
++	for i := 0; i < 8; i++ {
++		invoke(path, "CreatePullPointSubscription", 200)
++	}
++	invoke(path, "CreatePullPointSubscription", 503)
++	for _, s := range subs {
++		s.expires = time.Now().Add(-time.Second)
++	}
++	if subscribed() {
++		t.Fatal("expired")
++	}
++	invoke(path, "CreatePullPointSubscription", 200)
++}
++
++func TestInvalidHost(t *testing.T) {
++	w := httptest.NewRecorder()
++	r := httptest.NewRequest("POST", "http://example.org/onvif/events", nil)
++	Handle(w, r, "CreatePullPointSubscription", nil)
++	if w.Code != 400 || !strings.Contains(w.Body.String(), "<s:Fault>") {
++		t.Fatal("host accepted")
++	}
++}
+diff --git a/internal/onvif/onvif.go b/internal/onvif/onvif.go
+index a6d06ac..f24f7cc 100644
+--- a/internal/onvif/onvif.go
++++ b/internal/onvif/onvif.go
+@@ -11,6 +11,7 @@ import (
+ 
+ 	"github.com/AlexxIT/go2rtc/internal/api"
+ 	"github.com/AlexxIT/go2rtc/internal/app"
++	"github.com/AlexxIT/go2rtc/internal/bridgemotion"
+ 	"github.com/AlexxIT/go2rtc/internal/rtsp"
+ 	"github.com/AlexxIT/go2rtc/internal/streams"
+ 	"github.com/AlexxIT/go2rtc/pkg/core"
+@@ -69,6 +70,9 @@ func onvifDeviceService(w http.ResponseWriter, r *http.Request) {
+ 	}
+ 
+ 	operation := onvif.GetRequestAction(b)
++	if bridgemotion.Handle(w, r, operation, b) {
++		return
++	}
+ 	if operation == "" {
+ 		http.Error(w, "malformed request body", http.StatusBadRequest)
+ 		return
+diff --git a/pkg/onvif/server.go b/pkg/onvif/server.go
+index fe3ba8b..08be5d5 100644
+--- a/pkg/onvif/server.go
++++ b/pkg/onvif/server.go
+@@ -62,6 +62,7 @@ func GetCapabilitiesResponse(host string) []byte {
+ 		<tt:Device>
+ 			<tt:XAddr>http://%s/onvif/device_service</tt:XAddr>
+ 		</tt:Device>
++    <tt:Events><tt:XAddr>http://%s/onvif/events</tt:XAddr><tt:WSSubscriptionPolicySupport>false</tt:WSSubscriptionPolicySupport><tt:WSPullPointSupport>true</tt:WSPullPointSupport><tt:WSPausableSubscriptionManagerInterfaceSupport>false</tt:WSPausableSubscriptionManagerInterfaceSupport></tt:Events>
+ 		<tt:Media>
+ 			<tt:XAddr>http://%s/onvif/media_service</tt:XAddr>
+ 			<tt:StreamingCapabilities>
+@@ -71,7 +72,7 @@ func GetCapabilitiesResponse(host string) []byte {
+ 			</tt:StreamingCapabilities>
+ 		</tt:Media>
+ 	</tds:Capabilities>
+-</tds:GetCapabilitiesResponse>`, host, host)
++</tds:GetCapabilitiesResponse>`, host, host, host)
+ 	return e.Bytes()
+ }
+ 
+@@ -88,7 +89,8 @@ func GetServicesResponse(host string) []byte {
+ 		<tds:XAddr>http://%s/onvif/media_service</tds:XAddr>
+ 		<tds:Version><tt:Major>2</tt:Major><tt:Minor>5</tt:Minor></tds:Version>
+ 	</tds:Service>
+-</tds:GetServicesResponse>`, host, host)
++    <tds:Service><tds:Namespace>http://www.onvif.org/ver10/events/wsdl</tds:Namespace><tds:XAddr>http://%s/onvif/events</tds:XAddr><tds:Version><tt:Major>2</tt:Major><tt:Minor>6</tt:Minor></tds:Version></tds:Service>
++</tds:GetServicesResponse>`, host, host, host)
+ 	return e.Bytes()
+ }
+ 
+diff --git a/pkg/petlibro/producer.go b/pkg/petlibro/producer.go
+index 96bde81..d509649 100644
+--- a/pkg/petlibro/producer.go
++++ b/pkg/petlibro/producer.go
+@@ -8,6 +8,8 @@ import (
+ 	"fmt"
+ 	"time"
+ 
++	"github.com/AlexxIT/go2rtc/internal/bridgejpeg"
++	"github.com/AlexxIT/go2rtc/internal/bridgemotion"
+ 	"github.com/AlexxIT/go2rtc/pkg/aac"
+ 	"github.com/AlexxIT/go2rtc/pkg/core"
+ 	"github.com/AlexxIT/go2rtc/pkg/h264"
+@@ -90,6 +92,9 @@ func (p *Producer) Start() error {
+ 		var packet *core.Packet
+ 		switch unit.Codec {
+ 		case MediaH264:
++			if unit.Keyframe {
++				bridgemotion.Sample(unit.Payload, bridgejpeg.MotionJPEG)
++			}
+ 			payload := annexb.EncodeToAVCC(unit.Payload)
+ 			if len(payload) < 5 {
+ 				continue

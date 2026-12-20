@@ -34,7 +34,13 @@ The update to `v1.9.15-petlibro.1` passed the launcher checks and four Go packag
 
 Before that update, in an isolated network with a dummy identifier, a native build answered ONVIF profile and stream URI requests and RTSP OPTIONS. General configuration and stream-list requests returned 404. A snapshot with a source override returned 400. A separate FFmpeg check converted synthetic H.264 to a 640 × 360 JPEG.
 
-This review covered the integration source. It excluded a full audit of upstream dependencies, FFmpeg, firmware and Protect. The revised service account and UID handoff still need a runtime check on the target OS. We haven't tested the revised build with a physical feeder, a real Protect adoption, a gateway reboot or a firmware upgrade. See [field results for the earlier prototype](docs/field-notes.md).
+This review covered the integration source. It excluded a full audit of upstream dependencies, FFmpeg, firmware and Protect. The motion build subsequently ran with a physical feeder and an existing Protect camera on a Cloud Gateway Max. Fresh adoption with this build, gateway reboot and firmware upgrade remain unverified. See [field results for the earlier prototype](docs/field-notes.md).
+
+## Motion build
+
+The sixth patch uses the existing peer restrictions. It adds no listening port or outbound callback. PullPoint subscriptions expire after five minutes without renewal. The service limits concurrent subscriptions to eight. A camera frame over 2 MiB never enters the motion sampler. The preview and motion workers share one decoder slot.
+
+The Linux ARM64 build with Go 1.27.5 produced SHA-256 `007a7be689a82e03685b0beacc95bd62e27e7e25b3804721c11c7afb3044a69a`. The targeted tests, detector race check and binary vulnerability scan passed at build time. The scan covers known Go vulnerabilities. Keep checking FFmpeg separately. See [motion verification](docs/motion.md).
 
 ## Report a security concern
 

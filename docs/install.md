@@ -43,7 +43,7 @@ go version
 sha256sum ../translator
 ```
 
-The build reads Git object `a1fd31fd43d26ec195339db032d8251e40222b04`, applies five patches in a temporary directory, tests four packages and cross-compiles for Linux ARM64. It refuses to overwrite an existing output. Keep the Go checksum database enabled. An initial build needs network access to download Go dependencies. With a populated module cache, set `GOPROXY=off` for an offline build. Use the resulting binary. A standard go2rtc download lacks these restrictions.
+The build reads Git object `a1fd31fd43d26ec195339db032d8251e40222b04`, applies six patches in a temporary directory, tests five packages and cross-compiles for Linux ARM64. It refuses to overwrite an existing output. Keep the Go checksum database enabled. An initial build needs network access to download Go dependencies. With a populated module cache, set `GOPROXY=off` for an offline build. Use the resulting binary. A standard go2rtc download lacks these restrictions.
 
 Obtain a maintained, trusted Linux ARM64 FFmpeg binary separately. Verify its publisher and integrity before copying it. Use a build that supports the target kernel, pipe input and output, H.264 decoding, scaling and MJPEG encoding. A static binary avoids reliance on missing gateway libraries. [FFmpeg lists download sources](https://ffmpeg.org/download.html). Record the version and SHA-256 of both executables. A matching checksum after upload verifies transfer integrity only.
 
@@ -140,7 +140,7 @@ Allow up to 20 seconds for DHCP. Check the lease against the virtual MAC, verify
 
 ## 6. Verify recordings and enable startup
 
-Seek backwards on the timeline into the test interval. Confirm recorded motion, then return to live view. Restart the service with `systemctl restart feeder-video` and check that Protect reconnects to the same device. Watch latency, CPU, memory, other cameras and network stability. If anything deteriorates, stop the trial.
+Seek backwards on the timeline into the test interval. Check that the video plays and the image changes, then return to live view. Verify [motion events](motion.md) separately. Restart the service with `systemctl restart feeder-video` and check that Protect reconnects to the same device. Watch latency, CPU, memory, other cameras and network stability. If anything deteriorates, stop the trial.
 
 Let the timer stop the service. Check that `camtest0` and `fcampilot` disappear and that the host's network still works. If every check passes and you want to keep recording, run the following after the timer expires.
 

@@ -2,13 +2,13 @@
 
 Record video from a Petlibro Granary PLAF203 feeder in UniFi Protect using a UniFi console. The console runs a small translator alongside Protect. You need a Linux machine for the build. You can turn it off after installation.
 
-**Experimental and unsupported.** The original installation recorded 1080p video and played it back in Protect. This repository adds security changes that have passed offline checks. The revised build still needs a hardware trial. Read [the field notes](docs/field-notes.md) before deciding whether to try it.
+**Experimental and unsupported.** The Cloud Gateway Max recorded 1080p video and reported [motion events](docs/motion.md) in Protect. The CloudKey has passed standby checks only. Read [the field notes](docs/field-notes.md) before deciding whether to try it.
 
 ## Choose your console
 
 | Console | Network layout | Verification |
 | --- | --- | --- |
-| [Cloud Gateway Max](docs/install.md) | Gateway and Protect on the same console, feeder on the LAN | The original installation recorded and played 1080p video. |
+| [Cloud Gateway Max](docs/install.md) | Gateway and Protect on the same console, feeder on the LAN | 1080p recording, playback and motion events verified. |
 | [CloudKey Gen2 Plus](docs/cloudkey.md) | Separate router, feeder on a routed IoT subnet | A site-specific standby test passed. Live adoption and recording remain unverified. |
 
 Use the guide for your console. The launchers use different interfaces, addressing and local files. The diagram and steps below describe the Cloud Gateway Max.
@@ -31,7 +31,7 @@ Cloud Gateway Max
 
 The service uses a Linux network namespace to give the virtual camera a separate network interface on the same LAN. Protect rejected a loopback address in the original trial. A distinct LAN device worked with [Protect's third-party camera workflow](https://help.ui.com/hc/en-us/articles/26301104828439-Third-Party-Cameras-in-UniFi-Protect).
 
-The live stream keeps its original H.264 video. FFmpeg decodes a still frame for previews. This project doesn't control meals, capture audio or require a Petlibro cloud password. It doesn't change Protect, the feeder firmware or the host firewall.
+The live stream keeps its original H.264 video. FFmpeg decodes still frames for previews and [motion detection](docs/motion.md). This project doesn't control meals, capture audio or require a Petlibro cloud password. It doesn't change Protect, the feeder firmware or the host firewall.
 
 ## Before you start
 
@@ -59,6 +59,6 @@ Thank you to Tanner Lane and the [Petlibro Local](https://github.com/tannerln7/P
 
 ## Source and license
 
-This project distributes source under the [MIT license](LICENSE). The [build script](build.sh) applies five patches to a pinned revision of the fork. The final patch limits camera access to read-only video. See the [third-party notices](THIRD_PARTY_NOTICES) for both upstream MIT licenses. Go dependencies and any FFmpeg build you obtain retain their own licenses.
+This project distributes source under the [MIT license](LICENSE). The [build script](build.sh) applies six patches to a pinned revision of the fork. The fifth limits camera access to read-only video. The sixth adds motion events. See the [third-party notices](THIRD_PARTY_NOTICES) for both upstream MIT licenses. Go dependencies and any FFmpeg build you obtain retain their own licenses.
 
 This community project has no affiliation with Petlibro, TUTK or Ubiquiti.
