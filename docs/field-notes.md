@@ -27,4 +27,12 @@ The original preview decoder was a static ARM EABI [FFmpeg 7.0.2 build](https://
 
 The trial used the first four patches and an earlier supervisor. The public version adds a fifth patch, a dedicated account, a narrower set of modules and stricter handling of camera identity, network peers, stream requests and decoder input. Keep the scripts, template and binary from the same revision together.
 
-The [motion build](motion.md) passed [offline checks](../SECURITY.md) and a Cloud Gateway Max trial with live video, recorded playback and a motion event in the Protect event feed. Full console reboot, firmware upgrades, DHCP address changes, other models and long-term recording remain unverified.
+## Motion trial on December 20, 2026
+
+We upgraded an existing PLAF203 camera on a Cloud Gateway Max with the [sixth patch](../patches/motion.patch). A clean rebuild matched the deployed translator byte for byte. See the [build fingerprint and checks](../SECURITY.md#motion-build).
+
+Protect kept showing the camera as video-only after the translator restarted. We restarted the Protect application once. Protect then subscribed to ONVIF events, and we verified 1080p playback. Restarting Protect interrupts recording on every camera connected to it. See [how to check for cached capabilities](motion.md#install-and-verify) before scheduling an interruption.
+
+The owner confirmed the first detection. The Protect event feed delivered three updates with the same camera ID and start time for that one movement. An integration that alerts on every update would have sent three alerts. See [how to count the event once](motion.md#count-each-movement-once).
+
+A CloudKey Gen2 Plus passed a standby check with the same translator binary. That check used no camera video. We have yet to verify live motion on the CloudKey or test a full console reboot, firmware upgrade, DHCP address change or long-term recording with this build.

@@ -45,7 +45,8 @@ The live stream keeps its original H.264 video. FFmpeg decodes still frames for 
 1. [Check compatibility and build the translator](docs/install.md#1-check-the-equipment).
 2. [Install the service and configure your own device](docs/install.md#3-stage-the-files).
 3. [Run a timed trial and adopt the camera](docs/install.md#5-run-a-timed-trial).
-4. [Verify playback, monitor the service or roll back](docs/install.md#6-verify-recordings-and-enable-startup).
+4. [Verify playback and check startup](docs/install.md#6-verify-recordings-and-enable-startup).
+5. [Check motion in Protect](docs/motion.md) and [avoid duplicate alerts](docs/motion.md#count-each-movement-once).
 
 Read [Security and review results](SECURITY.md) for what the checks cover, what remains untested and how to report a problem privately.
 

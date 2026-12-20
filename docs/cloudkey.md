@@ -64,7 +64,7 @@ Expect a pass message, no remaining `fcampilot` or `fcprotect`, and an inactive,
 1. Verify the feeder by its physical MAC address and DHCP reservation. The launcher can't check a routed camera's MAC. Stop any previous translator using the same camera. Use only the hidden UID entry block in [the identity instructions](install.md#4-set-the-camera-identity) to create the root-only `camera.env`.
 2. Follow the [timed trial](install.md#5-run-a-timed-trial) through service startup. Inspect `ip netns exec fcampilot ip route`. Expect the private link, a connected LAN and one route to the camera. Stop on any unexpected route.
 3. In Protect, try the [third-party camera workflow](https://help.ui.com/hc/en-us/articles/26301104828439-Third-Party-Cameras-in-UniFi-Protect). If discovery doesn't list the camera, try advanced adoption at the translator's private address on port 1984. Use only disposable form values. If Protect rejects this address, stop the trial. Keep existing cameras and recordings.
-4. Verify live motion and recorded playback, then follow [the startup checks](install.md#6-verify-recordings-and-enable-startup). Enable startup only after verifying that the service reconnects to the same camera.
+4. Verify live video and recorded playback. Check [motion events](motion.md) separately, then follow [the startup checks](install.md#6-verify-recordings-and-enable-startup). Enable startup only after verifying that the service reconnects to the same camera.
 
 ## Roll back
 
