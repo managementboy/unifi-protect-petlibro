@@ -26,3 +26,6 @@
 !/maintenance/watch.py
 !/maintenance/test_watch.py
 !/maintenance/check.sh
+!/gateway/recovery.py
+!/gateway/test_recovery.py
+!/gateway/feeder-recovery.service

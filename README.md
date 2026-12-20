@@ -48,6 +48,8 @@ The live stream keeps its original H.264 video. FFmpeg decodes still frames for 
 4. [Verify playback and check startup](docs/install.md#6-verify-recordings-and-enable-startup).
 5. [Check motion in Protect](docs/motion.md) and [avoid duplicate alerts](docs/motion.md#count-each-movement-once).
 
+For continuous recording on the Cloud Gateway Max, you can [monitor the stream and restart a stalled translator](docs/recovery.md).
+
 Read [Security and review results](SECURITY.md) for what the checks cover, what remains untested and how to report a problem privately.
 
 See [Review upstream updates](docs/updates.md) for daily dependency checks, candidate builds and the console update procedure.

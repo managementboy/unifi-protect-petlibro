@@ -2,6 +2,7 @@
 # Run only pure checks and the lease hook in an empty directory on Linux.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+python3 -B "$here/test_recovery.py"
 tmp=$(mktemp -d)
 trap 'rm -f -- "$tmp/lease" "$tmp/lease.new" "$tmp/rules"; rmdir "$tmp"' EXIT
 cd "$tmp"

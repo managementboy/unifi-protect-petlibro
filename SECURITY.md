@@ -45,3 +45,11 @@ The Linux ARM64 build with Go 1.27.5 produced SHA-256 `007a7be689a82e03685b0beac
 ## Report a security concern
 
 Use **Security → Report a vulnerability** on GitHub if available. Otherwise, open a public issue asking for a private contact channel without including details. Don't post video, camera identifiers, stream URLs, credentials, raw logs or console backups.
+
+## Optional continuous-recording monitor
+
+The [recovery monitor](docs/recovery.md) runs as root so it can request a restart of the fixed feeder service. The unit removes Linux capabilities, hides the camera identity file and mounts the system read-only except for its runtime state and private temporary files. It still has access to systemd. Protect the script, unit and their parent directories against modification by other users.
+
+The monitor reads kernel socket counters and a numerical status response on the virtual camera's existing ONVIF endpoint. It never uses the camera UID, recorder API key or playback link. These measurements are local availability signals. A compromised device could falsify them. Use this only in the trusted network described above.
+
+The automated tests use simulated failures. The live gateway passed the read-only probe and ran the restricted unit with healthy traffic. We verified recovery by restarting the stalled feeder manually before enabling the monitor. We have not forced a second outage or rebooted the console.

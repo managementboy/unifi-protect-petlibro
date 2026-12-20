@@ -1,0 +1,31 @@
+[Unit]
+Description=Check continuous feeder video delivery to Protect
+After=feeder-video.service
+ConditionPathExists=/data/feeder-video/recovery.py
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I -B -u /data/feeder-video/recovery.py
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadOnlyPaths=/data/feeder-video
+InaccessiblePaths=/data/feeder-video/camera.env
+RuntimeDirectory=feeder-recovery
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+MemoryMax=80M
+TasksMax=8
+LimitCORE=0
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

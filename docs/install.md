@@ -161,7 +161,7 @@ Verify recordings again after DHCP renewal and after your next planned gateway r
 | Identity check fails | Compare the feeder's current MAC and reserved IP. Check client isolation and reachability on the intended trusted LAN. |
 | Protect reports incorrect credentials | Match the virtual DHCP address, check discovery and confirm that Protect originates traffic from the configured gateway IP. A loopback URL failed in the original trial. |
 | Live video works but previews fail | Verify FFmpeg architecture, supported codecs and permissions. Close competing viewers and check service memory. |
-| Stale video with an active service | Verify recorded playback and the physical feeder's Wi-Fi. Process and neighbor checks can't detect every frozen stream. Restart the service once and inspect the result. |
+| Stale video with an active service | Verify recorded playback and the physical feeder's Wi-Fi. For continuous recording, use the [optional recovery monitor](recovery.md). Restart the service once and inspect the result. |
 
 Don't disable the peer filter, forward ports or share raw logs to troubleshoot.
 
