@@ -4,6 +4,7 @@ import http.client
 import ipaddress
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -71,12 +72,101 @@ def samples(peer):
     return None
 
 
+class Recording:
+    """Track only file metadata for the selected camera, including file rotation."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self, target=None):
+        self.target = target
+        self.next_scan = 0
+        self.current = self.progress = self.last_write = None
+
+    @staticmethod
+    def fingerprint(st):
+        if stat.S_ISREG(st.st_mode) and st.st_size > 0:
+            return st.st_mtime_ns, st.st_ino, st.st_size
+
+    def latest(self, directory, prefix, now, force):
+        # Healthy recordings normally cost one stat, even with a long retention period.
+        if self.current is not None:
+            try:
+                current = self.fingerprint(self.current.lstat())
+                if current and current[0] >= self.progress[0] and current[2] > self.progress[2]:
+                    return current, self.current
+            except FileNotFoundError:
+                pass
+        # Limit scans during long gaps. Always rescan before restarting.
+        if not force and now < self.next_scan:
+            return self.progress, self.current
+        self.next_scan = now + 45
+        newest, path = None, None
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if not entry.name.startswith(prefix) or not entry.name.endswith('.ubv'):
+                    continue
+                try:
+                    value = self.fingerprint(entry.stat(follow_symlinks=False))
+                except FileNotFoundError:
+                    continue
+                if value and (not newest or value > newest):
+                    newest, path = value, Path(entry.path)
+        return newest, path
+
+    def observe(self, now, force=False):
+        config = ROOT / 'recording-watch'
+        try:
+            fd = os.open(config, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            self.reset()
+            return 'disabled'
+        with os.fdopen(fd, 'rb') as stream:
+            st = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                    or st.st_mode & 0o022 or st.st_size > 4096):
+                raise ValueError('unsafe recording configuration')
+            settings = stream.read(4097).decode().splitlines()
+        if len(settings) != 2 or not Path(settings[0]).is_absolute() or not re.fullmatch(
+                r'(?:[a-fA-F0-9]{12}|[a-fA-F0-9]{24})[_-](?:[a-zA-Z0-9]+[_-])+', settings[1]):
+            raise ValueError('recording configuration')
+        if self.target != settings:
+            self.reset(settings)
+        value, path = self.latest(*settings, now, force)
+        if not value:
+            self.current = self.progress = self.last_write = None
+            return 'unavailable'
+        before = self.progress
+        self.current, self.progress = path, value
+        if before is None:
+            return 'warming'
+        # Old recordings alone must never arm the restart trigger.
+        # Inode numbers don't tell us which of two simultaneous files came first.
+        rotated = value[1] != before[1] and value[0] > before[0]
+        grew = value[1] == before[1] and value[2] > before[2] and value[0] >= before[0]
+        if rotated or grew:
+            self.last_write = now
+            return 'advancing'
+        if self.last_write is None:
+            return 'waiting'
+        return 'stalled' if now - self.last_write >= 120 else 'waiting'
+
+
 class Monitor:
     def __init__(self):
         self.identity = self.previous = self.frames = None
         self.last_data = self.last_frame = 0
         self.restarts = []
         self.status = None
+        self.recording = Recording()
+        self.reason = None
+
+    def disk(self, now, force=False):
+        try:
+            return self.recording.observe(now, force)
+        except (OSError, ValueError):
+            self.recording = Recording()
+            return 'unavailable'
 
     def observe(self, identity, counts, frames, now):
         if identity != self.identity or self.previous is None:
@@ -97,6 +187,10 @@ class Monitor:
                 return 'healthy' if decoding else 'video traffic only'
         elif now - self.last_data < 60 and now - self.last_frame < 90:
             return 'waiting'
+        self.reason = 'video traffic' if now - self.last_data >= 60 else 'motion samples'
+        return self.limit(now)
+
+    def limit(self, now):
         self.restarts = [t for t in self.restarts if now - t < 1800]
         if len(self.restarts) >= 2 or (self.restarts and now - self.restarts[-1] < 180):
             return 'cooldown'
@@ -111,17 +205,39 @@ class Monitor:
     def check(self, allow_restart):
         run = active()
         if not run:
+            # A brief stop during a restart differs from disabling the camera.
+            if not (ROOT / 'enabled').is_file() or (ROOT / 'security-block').exists():
+                self.recording.reset()
             self.previous = None
             return 'inactive'
         host, peer = endpoint()
         rows = command('/usr/bin/ss', '-ntHiO', 'state', 'established', '( dst ' + peer + ' and dport = :8554 )')
-        result = self.observe((run, peer), counters(rows, host, peer), samples(peer), time.monotonic())
+        identity = run, peer
+        counts, frames = counters(rows, host, peer), samples(peer)
+        now = time.monotonic()
+        # A feeder restart needs time to reconnect. Keep the verified camera
+        # armed for a bounded retry if the first restart did not restore writes.
+        if self.identity != identity and self.recording.last_write is not None:
+            self.recording.last_write = now
+        result = self.observe(identity, counts, frames, now)
+        storage = self.disk(now)
+        if storage == 'stalled' and result not in ('stalled', 'cooldown'):
+            self.reason = 'recording'
+            result = self.limit(now)
+        elif storage == 'unavailable' and result in ('healthy', 'video traffic only'):
+            result = 'recording probe unavailable'
+        elif storage in ('warming', 'waiting') and result in ('healthy', 'video traffic only'):
+            result = 'recording unconfirmed'
+
         if result == 'stalled' and allow_restart:
             with (ROOT / 'security.lock').open('rb') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 if active() != run or endpoint() != (host, peer):
                     self.previous = None
                     return 'state changed'
+                if self.reason == 'recording' and self.disk(time.monotonic(), force=True) != 'stalled':
+                    return 'recording changed'
+                print('recovery trigger: ' + self.reason, flush=True)
                 self.record_attempt()
                 self.previous = None
                 command('/usr/bin/systemctl', '--job-mode=fail', 'try-restart', UNIT, timeout=30)
@@ -136,6 +252,7 @@ def main():
         return 2
     if not check and HISTORY.exists():
         monitor.restarts = [float(t) for t in HISTORY.read_text().splitlines()]
+    deadline = time.monotonic() + 125
     while True:
         try:
             status = monitor.check(not check)
@@ -146,7 +263,8 @@ def main():
             print(status, flush=True)
             monitor.status = status
         if check:
-            if status != 'warming':
+            pending = ('warming', 'recording unconfirmed', 'recording probe unavailable')
+            if status not in pending or time.monotonic() >= deadline:
                 return 0 if status == 'healthy' else 1
             time.sleep(5)
         else:

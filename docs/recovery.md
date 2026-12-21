@@ -45,6 +45,19 @@ journalctl -u feeder-recovery.service -n 10 --no-pager
 
 Check for `healthy`, then confirm live video and recorded playback. Restore the console's previous SSH setting. If you see `cooldown`, inspect camera power, connectivity, Protect and the security logs. Leave security blocks in place.
 
+## Optional check for recording gaps
+
+A working stream can still leave a gap in playback. This experimental check watches file metadata for one camera and channel. It never opens video files. It requires a local directory that contains growing, regular `.ubv` files directly under it. Leave this check off if the directory changes each day, the files have a fixed size, or you can't identify the feeder channel reliably.
+
+1. With continuous recording enabled and all viewers closed, verify the feeder's camera ID and channel against the recorder. Check that the selected files grow or rotate much more frequently than once every two minutes. Verify this across a segment change. Another camera's files must never match.
+2. Create a file named `recording-watch` in a private staging directory. Put the absolute directory path on the first line and the exact filename prefix on the second. Use a 12- or 24-digit hexadecimal camera ID followed by at least one channel field. End the ID and each field with `_` or `-`. For example, a test camera's prefix might be `020000000001_0_`. Use the actual prefix on your console. Keep these settings private.
+3. Stop only the monitor with `systemctl stop feeder-recovery.service`. Install the configuration with `install -o root -g root -m 600 recording-watch /data/feeder-video/recording-watch`. Run `python3 -I -B /data/feeder-video/recovery.py --check`. The check waits up to about two minutes for growth and never requests a restart.
+4. If the check reports `healthy`, start the monitor with `systemctl start feeder-recovery.service`. Check its journal for `healthy` under the service's restricted permissions. If either check fails, move the configuration back to private staging and restart only the monitor. The service runs without capabilities, so it may lack access even if a root shell can see the directory. Keep the existing service restrictions and recording permissions.
+
+The first sample sets a baseline. Only subsequent growth or rotation arms recording recovery. Once armed, two minutes without progress triggers a second check under the update lock. If the recording still hasn't advanced, the monitor requests a feeder restart under the same limits as the stream checks. A missing directory, unreadable configuration or empty camera selection disarms the recording check. The stream checks continue independently. A traffic or decoder stall can still trigger recovery while files grow. An archive restore or a renamed file can look like rotation, so use only a dedicated recording directory.
+
+`recording unconfirmed` means the monitor hasn't seen progress since its last sample. `recording probe unavailable` means it couldn't check this camera. If either persists, verify the directory, permissions, filename pattern, recording mode and free space. File growth alone cannot prove that the footage plays. Check playback at a recent timestamp before opening live view.
+
 ## Stop monitoring
 
 Run `systemctl disable --now feeder-recovery.service` before switching to on-demand recording or removing the feeder. This command leaves the video service and other cameras alone. Check both systemd units after firmware updates.
